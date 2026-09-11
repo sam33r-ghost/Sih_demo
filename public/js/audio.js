@@ -1,0 +1,96 @@
+// Voice capture -> 16 kHz mono WAV (a format Gemini accepts on every model).
+import { blobToBase64 } from './core.js';
+
+export class VoiceRecorder {
+  constructor({ onLevel, maxSeconds = 90, onAutoStop } = {}) {
+    this.onLevel = onLevel;
+    this.maxSeconds = maxSeconds;
+    this.onAutoStop = onAutoStop;
+  }
+
+  async start() {
+    this.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    this.chunks = [];
+    this.recorder = new MediaRecorder(this.stream);
+    this.recorder.ondataavailable = (e) => e.data.size && this.chunks.push(e.data);
+    this.recorder.start(250);
+    this.startedAt = Date.now();
+
+    this.ctx = new AudioContext();
+    const analyser = this.ctx.createAnalyser();
+    analyser.fftSize = 512;
+    this.ctx.createMediaStreamSource(this.stream).connect(analyser);
+    const buf = new Uint8Array(analyser.fftSize);
+    const tick = () => {
+      if (!this.recorder || this.recorder.state !== 'recording') return;
+      analyser.getByteTimeDomainData(buf);
+      let peak = 0;
+      for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+      this.onLevel?.(Math.min(1, peak / 64), (Date.now() - this.startedAt) / 1000);
+      if ((Date.now() - this.startedAt) / 1000 >= this.maxSeconds) this.onAutoStop?.();
+      else requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  /** Stops and returns { base64, mime, seconds } of a WAV file. */
+  async stop() {
+    const rec = this.recorder;
+    if (!rec) return null;
+    await new Promise((r) => { rec.onstop = r; rec.stop(); });
+    this.stream.getTracks().forEach((t) => t.stop());
+    this.ctx.close();
+    this.recorder = null;
+    const blob = new Blob(this.chunks, { type: rec.mimeType || 'audio/webm' });
+    const wav = await toWav16k(blob);
+    return { base64: await blobToBase64(wav), mime: 'audio/wav', seconds: (Date.now() - this.startedAt) / 1000 };
+  }
+
+  cancel() {
+    try { this.recorder?.stop(); } catch { /* already stopped */ }
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.ctx?.close();
+    this.recorder = null;
+  }
+}
+
+async function toWav16k(blob) {
+  const rate = 16000;
+  const ctx = new AudioContext();
+  const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+  ctx.close();
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
+  const src = off.createBufferSource();
+  src.buffer = decoded;
+  src.connect(off.destination);
+  src.start();
+  const pcm = (await off.startRendering()).getChannelData(0);
+
+  const view = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  const str = (o, s) => [...s].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); view.setUint32(4, 36 + pcm.length * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  str(36, 'data'); view.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) {
+    const s = Math.max(-1, Math.min(1, pcm[i]));
+    view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+/** Read text aloud in the patient's language if the device has a matching voice. */
+export function speak(text, bcp) {
+  if (!('speechSynthesis' in window) || !text) return false;
+  const voice = speechSynthesis.getVoices().find((v) => v.lang?.toLowerCase().startsWith(bcp.slice(0, 2)));
+  if (!voice && !bcp.startsWith('en')) return false;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = bcp;
+  if (voice) u.voice = voice;
+  u.rate = 0.95;
+  speechSynthesis.speak(u);
+  return true;
+}

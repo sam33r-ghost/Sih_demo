@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nidan · OPD Console</title>
+  <meta name="theme-color" content="#0f766e">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="logo" href="/"><span class="logo-mark">नि</span>Nidan</a>
+    <span class="sub">OPD console</span>
+    <span class="spacer"></span>
+    <span class="pill" id="live-pill"><span class="dot"></span>Connecting…</span>
+    <input class="input" id="doctor-name" placeholder="Dr. name (for sign-off)" style="width:210px;padding:7px 12px;font-size:14px">
+  </header>
+  <div class="console">
+    <aside class="queue">
+      <div class="queue-head">
+        <div class="stats">
+          <div class="stat"><b id="s-wait">–</b><span>Waiting</span></div>
+          <div class="stat red"><b id="s-red">–</b><span>Red flags</span></div>
+          <div class="stat"><b id="s-done">–</b><span>Seen today</span></div>
+        </div>
+        <div class="tabs" id="q-tabs" style="margin-top:0">
+          <button class="on" data-tab="active">Queue</button>
+          <button data-tab="completed">Completed</button>
+        </div>
+      </div>
+      <div class="queue-list" id="queue"></div>
+    </aside>
+    <section class="case" id="case">
+      <div class="case-empty"><div><div style="font-size:44px">🩺</div><p>Select a patient from the queue.<br><span class="small">Red-flag patients are pinned to the top automatically.</span></p></div></div>
+    </section>
+  </div>
+  <script type="module" src="/js/doctor.js"></script>
+</body>
+</html>

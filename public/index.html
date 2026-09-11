@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nidan · Patient Case-Taking</title>
+  <meta name="theme-color" content="#0f766e">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="logo" href="/"><span class="logo-mark">नि</span>Nidan</a>
+    <span class="sub">SIH26047 · Team MaxTac</span>
+  </header>
+  <main class="hero">
+    <p class="eyebrow">Patient case-taking software</p>
+    <h1>A 30-second case summary,<br>before the patient sits down. <em>Nidan.</em></h1>
+    <p class="lead">Patients check in with ABHA or their face, describe symptoms by voice in their own language, and scan old prescriptions. Doctors get a triaged, structured summary — allopathic or Ayurvedic.</p>
+
+    <div class="portal-grid">
+      <a class="card portal" href="/patient.html">
+        <span class="emoji">🙋</span>
+        <h2>Patient check-in</h2>
+        <p class="muted">Kiosk / phone PWA. Face ID, voice intake in 11 Indian languages, Dashavidha questions, prescription scanner.</p>
+        <span class="btn btn-primary" style="justify-self:start">Start check-in →</span>
+      </a>
+      <a class="card portal" href="/doctor.html">
+        <span class="emoji">🩺</span>
+        <h2>Doctor OPD console</h2>
+        <p class="muted">Live triage queue with red-flag alerts, 30-second summaries, NAMASTE mapping, sign-off and FHIR export.</p>
+        <span class="btn" style="justify-self:start">Open console →</span>
+      </a>
+    </div>
+
+    <div class="card setup-checks">
+      <b>System status</b>
+      <ul id="checks"><li class="muted">Checking…</li></ul>
+    </div>
+
+    <div class="feature-list">
+      <div class="card feature"><b>🙂 Face ID fallback</b><span class="muted small">When Aadhaar FaceRD isn't available, face-api.js embeddings are matched in Postgres with pgvector.</span></div>
+      <div class="card feature"><b>🎙️ Voice-first intake</b><span class="muted small">Gemini transcribes, translates and structures what the patient says.</span></div>
+      <div class="card feature"><b>🚨 Real-time triage</b><span class="muted small">Rules + AI flag danger signs and push patients up the doctor's live queue.</span></div>
+      <div class="card feature"><b>🌿 Dashavidha Pariksha</b><span class="muted small">Deterministic Prakriti/Vikriti scoring with NAMASTE term suggestions.</span></div>
+      <div class="card feature"><b>📸 Prescription OCR</b><span class="muted small">Handwritten scripts and lab reports become medicines and lab values. Photos are never stored.</span></div>
+      <div class="card feature"><b>🔗 FHIR export</b><span class="muted small">Signed-off cases export as an R4 bundle for EMR / ABDM hand-off.</span></div>
+    </div>
+  </main>
+  <script type="module">
+    import { getConfig, db } from '/js/core.js';
+    const checks = document.getElementById('checks');
+    const item = (ok, text) => `<li><span class="pill ${ok ? 'ok' : 'bad'}"><span class="dot"></span>${ok ? 'OK' : 'Missing'}</span> ${text}</li>`;
+    try {
+      const cfg = await getConfig();
+      const rows = [
+        item(cfg.geminiReady, `Gemini API key <span class="muted small">(model: ${cfg.geminiModel})</span>`),
+        item(cfg.supabaseUrl && cfg.supabaseAnonKey, 'Supabase URL + anon key'),
+      ];
+      if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
+        const sb = await db();
+        const { error } = await sb.from('intakes').select('id', { head: true, count: 'exact' });
+        rows.push(item(!error, error ? `Database schema — run <code>supabase/schema.sql</code> (${error.message})` : 'Database schema'));
+      }
+      rows.push(item(window.isSecureContext, 'Secure context for camera/mic (use localhost or HTTPS)'));
+      checks.innerHTML = rows.join('');
+    } catch (e) {
+      checks.innerHTML = item(false, `Server not reachable: ${e.message}. Run <code>python server.py</code>.`);
+    }
+  </script>
+</body>
+</html>
