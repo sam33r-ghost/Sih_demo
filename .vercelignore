@@ -1,0 +1,5 @@
+*.pptx
+*.pdf
+supabase/
+.claude/
+README.md

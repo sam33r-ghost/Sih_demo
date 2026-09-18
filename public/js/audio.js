@@ -1,5 +1,5 @@
 // Voice capture -> 16 kHz mono WAV (a format Gemini accepts on every model).
-import { blobToBase64 } from './core.js';
+import { blobToBase64, apiFetch } from './core.js';
 
 export class VoiceRecorder {
   constructor({ onLevel, maxSeconds = 90, onAutoStop } = {}) {
@@ -81,9 +81,48 @@ async function toWav16k(blob) {
   return new Blob([view], { type: 'audio/wav' });
 }
 
-/** Read text aloud in the patient's language if the device has a matching voice. */
-export function speak(text, bcp) {
-  if (!('speechSynthesis' in window) || !text) return false;
+// ---- Text-to-speech: Gemini TTS (natural voices for every Indian language), browser voice fallback ----
+const ttsCache = new Map(); // text -> object URL of the WAV
+let speakSeq = 0;
+let current = null;
+
+async function ttsUrl(text) {
+  if (ttsCache.has(text)) return ttsCache.get(text);
+  const res = await apiFetch('/api/tts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+  if (!res.ok) throw new Error('tts unavailable');
+  const url = URL.createObjectURL(await res.blob());
+  ttsCache.set(text, url);
+  return url;
+}
+
+/** Warm the cache so the next screen's prompt plays instantly. */
+export const prefetchSpeech = (text) => text && ttsUrl(text).catch(() => {});
+
+export function stopSpeaking() {
+  speakSeq++;
+  current?.pause();
+  current = null;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+}
+
+/** Read text aloud in the patient's language. Resolves true if something was played. */
+export async function speak(text, bcp) {
+  if (!text) return false;
+  stopSpeaking();
+  const mine = speakSeq;
+  try {
+    const url = await ttsUrl(text);
+    if (mine !== speakSeq) return false; // user moved on while audio was generating
+    current = new Audio(url);
+    await current.play();
+    return true;
+  } catch {
+    return mine === speakSeq && browserSpeak(text, bcp);
+  }
+}
+
+function browserSpeak(text, bcp) {
+  if (!('speechSynthesis' in window)) return false;
   const voice = speechSynthesis.getVoices().find((v) => v.lang?.toLowerCase().startsWith(bcp.slice(0, 2)));
   if (!voice && !bcp.startsWith('en')) return false;
   speechSynthesis.cancel();

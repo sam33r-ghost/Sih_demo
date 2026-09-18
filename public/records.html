@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Nidan · My Health Record</title>
+  <meta name="theme-color" content="#0f766e">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="logo" href="/"><span class="logo-mark">नि</span>Nidan</a>
+    <span class="sub">My health record</span>
+    <span class="spacer"></span>
+    <div class="a11y-bar" role="toolbar" aria-label="Accessibility">
+      <button class="a11y-btn" data-a11y="large" aria-pressed="false" title="Large text">A+<span>Large</span></button>
+      <button class="a11y-btn" data-a11y="contrast" aria-pressed="false" title="High contrast">◐<span>Contrast</span></button>
+    </div>
+    <button class="btn btn-ghost btn-sm" id="logout" hidden>Log out</button>
+  </header>
+  <main class="dash" id="app"><div class="loading"><div class="spinner"></div></div></main>
+  <script type="module" src="/js/records.js"></script>
+</body>
+</html>

@@ -1,9 +1,9 @@
 // App-shell cache so the check-in PWA opens on flaky hospital Wi-Fi.
 // Network-first: always serve fresh files when online, fall back to cache when offline.
-const CACHE = 'nidan-shell-v1';
+const CACHE = 'nidan-shell-v2';
 const SHELL = [
-  '/', '/index.html', '/patient.html', '/doctor.html', '/css/app.css', '/icons/icon.svg', '/manifest.webmanifest',
-  '/js/core.js', '/js/patient.js', '/js/doctor.js', '/js/ai.js', '/js/questions.js', '/js/face.js', '/js/audio.js', '/js/fhir.js',
+  '/', '/index.html', '/patient.html', '/doctor.html', '/records.html', '/css/app.css', '/icons/icon.svg', '/manifest.webmanifest',
+  '/js/core.js', '/js/patient.js', '/js/doctor.js', '/js/records.js', '/js/ai.js', '/js/questions.js', '/js/face.js', '/js/audio.js', '/js/fhir.js',
 ];
 
 self.addEventListener('install', (e) => {

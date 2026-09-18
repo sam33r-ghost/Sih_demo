@@ -32,8 +32,14 @@
       <a class="card portal" href="/doctor.html">
         <span class="emoji">🩺</span>
         <h2>Doctor OPD console</h2>
-        <p class="muted">Live triage queue with red-flag alerts, 30-second summaries, NAMASTE mapping, sign-off and FHIR export.</p>
+        <p class="muted">Live triage queue, standard-format case sheet the doctor can accept or amend, drug-interaction alerts, medical timeline, English/Hindi, push to HIS.</p>
         <span class="btn" style="justify-self:start">Open console →</span>
+      </a>
+      <a class="card portal" href="/records.html">
+        <span class="emoji">📁</span>
+        <h2>My health record</h2>
+        <p class="muted">Patient dashboard: log in with ID + password or Face ID, see every visit and document on one timeline, upload reports, manage consent.</p>
+        <span class="btn" style="justify-self:start">Open my record →</span>
       </a>
     </div>
 
@@ -48,7 +54,10 @@
       <div class="card feature"><b>🚨 Real-time triage</b><span class="muted small">Rules + AI flag danger signs and push patients up the doctor's live queue.</span></div>
       <div class="card feature"><b>🌿 Dashavidha Pariksha</b><span class="muted small">Deterministic Prakriti/Vikriti scoring with NAMASTE term suggestions.</span></div>
       <div class="card feature"><b>📸 Prescription OCR</b><span class="muted small">Handwritten scripts and lab reports become medicines and lab values. Photos are never stored.</span></div>
-      <div class="card feature"><b>🔗 FHIR export</b><span class="muted small">Signed-off cases export as an R4 bundle for EMR / ABDM hand-off.</span></div>
+      <div class="card feature"><b>🔗 FHIR to HIS</b><span class="muted small">Signed-off cases become an ABDM-style OPConsultRecord bundle, pushed to the HIS outbox and linked to ABHA (with consent).</span></div>
+      <div class="card feature"><b>♿ Accessible by design</b><span class="muted small">Audio-guided mode (Gemini voices in every language), large text, high contrast, and every question answerable by voice or tap.</span></div>
+      <div class="card feature"><b>🪪 Card scan check-in</b><span class="muted small">Photo of an ABHA / Aadhaar card fills in the patient's details — only the last 4 Aadhaar digits are kept.</span></div>
+      <div class="card feature"><b>💊 Medication safety</b><span class="muted small">Drug interactions, duplicates and allergy conflicts across reported and scanned medicines are flagged for the doctor.</span></div>
     </div>
   </main>
   <script type="module">
@@ -59,12 +68,22 @@
       const cfg = await getConfig();
       const rows = [
         item(cfg.geminiReady, `Gemini API key <span class="muted small">(model: ${cfg.geminiModel})</span>`),
-        item(cfg.supabaseUrl && cfg.supabaseAnonKey, 'Supabase URL + anon key'),
+        item(!!cfg.ttsModel, cfg.ttsModel ? `Gemini voice for audio guide <span class="muted small">(${cfg.ttsModel})</span>` : 'Gemini TTS model — audio guide will fall back to browser voices'),
+        item(cfg.supabaseUrl && cfg.supabaseAnonKey, cfg.supabaseError ? `Supabase key — ${cfg.supabaseError}` : 'Supabase URL + publishable (anon) key'),
       ];
       if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
         const sb = await db();
-        const { error } = await sb.from('intakes').select('id', { head: true, count: 'exact' });
+        // GET (not HEAD) so a missing table/column/function actually returns an error body.
+        const { error } = await sb.from('intakes').select('id').limit(1);
         rows.push(item(!error, error ? `Database schema — run <code>supabase/schema.sql</code> (${error.message})` : 'Database schema'));
+        const v2 = await Promise.all([
+          sb.from('medical_records').select('id').limit(1),
+          sb.from('patients').select('login_id').limit(1),
+          sb.from('intakes').select('consent, summary_status').limit(1),
+          sb.rpc('patient_has_password', { p_patient: crypto.randomUUID() }),
+        ]);
+        const v2err = v2.find((r) => r.error)?.error;
+        rows.push(item(!v2err, v2err ? `Schema v2 (patient login, records vault, consent) — re-run <code>supabase/schema.sql</code> in the Supabase SQL editor (${v2err.message})` : 'Schema v2: patient login, records vault, consent, HIS outbox'));
       }
       rows.push(item(window.isSecureContext, 'Secure context for camera/mic (use localhost or HTTPS)'));
       checks.innerHTML = rows.join('');

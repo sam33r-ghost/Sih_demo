@@ -1,27 +1,35 @@
-// Doctor OPD console: live triage-ordered queue (Supabase Realtime), 30-second case summary,
-// Dashavidha panel, ask-the-case chat, sign-off and FHIR export.
-import { $, $$, h, db, must, toast, timeAgo, tokenLabel, langName } from './core.js';
-import { answersForDoctor } from './questions.js';
-import { generateSummary, askAboutCase, buildCaseContext } from './ai.js';
+// Doctor OPD console: live triage-ordered queue (Supabase Realtime), standard-format case sheet the physician can
+// accept / amend / reject, English-Hindi toggle, drug-interaction alerts, chronological medical timeline,
+// Dashavidha panel, ask-the-case chat, sign-off -> FHIR bundle pushed to the HIS outbox.
+import { $, $$, h, db, must, toast, timeAgo, tokenLabel, langName, isoDateOrNull } from './core.js';
+import { answersForDoctor, SECTIONS } from './questions.js';
+import { generateSummary, askAboutCase, buildCaseContext, translateSummary } from './ai.js';
 import { buildFhirBundle, downloadJson } from './fhir.js';
 
 const SELECT = '*, patient:patients(id, full_name, age, gender, phone, abha_id, preferred_language, auth_method)';
-const AUTH_LABEL = { abha: 'ABHA', aadhaar_face: 'Aadhaar face', face_id: 'Face ID' };
+const AUTH_LABEL = { abha: 'ABHA', aadhaar_face: 'Aadhaar face', face_id: 'Face ID', card_scan: 'Card scan', password: 'Password' };
 const SYSTEM_LABEL = { allopathic: 'Allopathic', ayurvedic: 'Ayurveda', integrative: 'Integrative' };
 const STATUS_LABEL = { in_progress: 'Checking in…', waiting: 'Waiting', in_consultation: 'In consultation', completed: 'Completed' };
+const REVIEW_LABEL = { draft: 'AI draft — not reviewed', accepted: 'Accepted by doctor', amended: 'Amended by doctor', rejected: 'Rejected by doctor' };
 
 let intakes = new Map();
 let selectedId = null;
 let tab = 'active';
-const chats = new Map(); // intake id -> [{role, text}]
+let editingId = null;
+const chats = new Map();        // intake id -> [{role, text}]
 const knownLevels = new Map();
+const viewLang = new Map();     // intake id -> 'en' | 'hi'
+const translated = new Map();   // `${id}:${updated_at}` -> Hindi summary
+const histories = new Map();    // patient id -> Promise<{ records, visits }>
 
 const nameInput = $('#doctor-name');
 try { nameInput.value = localStorage.getItem('nidan_doctor') ?? ''; } catch { /* storage blocked */ }
 nameInput.addEventListener('change', () => { try { localStorage.setItem('nidan_doctor', nameInput.value.trim()); } catch { /* ignore */ } });
+const doctorName = () => nameInput.value.trim();
 
 const tri = (level) => h('span', { class: `tri tri-${level}` }, level === 'red' ? '● Red' : level === 'amber' ? '● Amber' : '● Green');
 const startOfDay = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString(); };
+const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'undated');
 
 // ---- data ------------------------------------------------------------------------------------
 async function loadAll() {
@@ -37,11 +45,13 @@ async function refreshOne(id) {
   const row = must(await sb.from('intakes').select(SELECT).eq('id', id).maybeSingle());
   if (!row) { intakes.delete(id); renderQueue(); return; }
   const prev = knownLevels.get(id);
+  if (intakes.get(id)?.status !== row.status) histories.delete(row.patient_id); // new vault docs land on submit
   intakes.set(id, row);
   knownLevels.set(id, row.triage_level);
   renderQueue(row.triage_level === 'red' && prev !== 'red' ? id : null);
   if (row.triage_level === 'red' && prev !== 'red' && row.status !== 'completed') redAlert(row);
-  if (id === selectedId && !document.activeElement?.closest?.('.case textarea, .case input')) renderCase();
+  const typing = document.activeElement?.closest?.('.case textarea, .case input');
+  if (id === selectedId && !typing && editingId !== id) renderCase();
 }
 
 async function subscribe() {
@@ -75,6 +85,22 @@ async function update(id, patch) {
   Object.assign(intakes.get(id), patch);
 }
 
+/** Earlier visits + health-vault documents for the timeline (promise cached per patient). */
+function patientHistory(patientId) {
+  if (!histories.has(patientId)) {
+    histories.set(patientId, (async () => {
+      const sb = await db();
+      const [records, visits] = await Promise.all([
+        sb.from('medical_records').select('id, intake_id, doc_type, doc_date, title, extracted, created_at').eq('patient_id', patientId).then(must).catch(() => []),
+        sb.from('intakes').select('id, created_at, summary, final_diagnosis, signed_off_by, status, medical_system')
+          .eq('patient_id', patientId).order('created_at').then(must).catch(() => []),
+      ]);
+      return { records, visits };
+    })());
+  }
+  return histories.get(patientId);
+}
+
 // ---- queue -----------------------------------------------------------------------------------
 function sortedQueue() {
   const all = [...intakes.values()];
@@ -92,11 +118,12 @@ function renderQueue(freshId = null) {
   const list = tab === 'active' ? active : done;
   $('#queue').replaceChildren(...(list.length ? list.map((r) => h('button', {
     class: `q-item ${r.triage_level === 'red' ? 'red' : ''} ${r.id === selectedId ? 'sel' : ''} ${r.id === freshId ? 'fresh' : ''}`,
-    onclick: () => { selectedId = r.id; renderQueue(); renderCase(); },
+    onclick: () => { selectedId = r.id; editingId = null; renderQueue(); renderCase(); },
   },
     h('div', { class: 'top' }, h('span', { class: 'tok' }, tokenLabel(r.token_no)), h('span', { class: 'name' }, r.patient?.full_name ?? 'Unknown'), tri(r.triage_level)),
     h('div', { class: 'line' }, r.summary?.one_liner ?? r.summary?.chief_complaint ?? r.transcript_english ?? '—'),
-    h('div', { class: 'meta' }, h('span', {}, STATUS_LABEL[r.status]), h('span', {}, SYSTEM_LABEL[r.medical_system]), h('span', {}, `⏱ ${timeAgo(r.created_at)}`)),
+    h('div', { class: 'meta' }, h('span', {}, STATUS_LABEL[r.status]), h('span', {}, SYSTEM_LABEL[r.medical_system]),
+      r.summary?.medication_alerts?.length > 0 && h('span', { style: 'color:var(--amber)' }, '💊⚠'), h('span', {}, `⏱ ${timeAgo(r.created_at)}`)),
   )) : [h('p', { class: 'muted center small', style: 'padding:30px 10px' }, tab === 'active' ? 'No patients waiting. Open the patient check-in on another device to add one.' : 'No completed consultations today.')]));
 }
 
@@ -119,16 +146,149 @@ function doshaBars(mix) {
       h('div', { class: 'track' }, h('div', { class: 'fill', style: `width:${mix.pct[d]}%;background:${colors[d]}` })), h('span', {}, `${mix.pct[d]}%`))));
 }
 
+/**
+ * Case sheet sections in the standard clinical order required by SIH26047:
+ * Chief complaint -> HPI -> Past medical/surgical -> Drug & allergy -> Family -> Personal -> ROS -> Prior investigations.
+ * Each entry: [key, title, fields[]] where a field is a summary key holding a string or a string[].
+ */
+const CASE_SHEET = [
+  ['cc', 'Chief complaint', ['chief_complaint']],
+  ['hpi', 'History of presenting illness', ['hpi']],
+  ['past', 'Past medical & surgical history', ['past_history', 'past_surgical']],
+  ['drug', 'Drug & allergy history', ['current_medications', 'allergies']],
+  ['family', 'Family history', ['family_history']],
+  ['personal', 'Personal history', ['personal_history']],
+  ['ros', 'Review of systems', ['ros_positives', 'ros_negatives']],
+  ['inv', 'Prior investigations', ['prior_investigations']],
+];
+const FIELD_LABEL = {
+  past_history: 'Medical', past_surgical: 'Surgical / admissions', current_medications: 'Medications', allergies: 'Allergies',
+  ros_positives: 'Positive', ros_negatives: 'Negative',
+};
+// ROS is nested in the schema; flatten for display/editing.
+const getField = (s, f) => f === 'ros_positives' ? s.review_of_systems?.positives
+  : f === 'ros_negatives' ? s.review_of_systems?.negatives
+  : f === 'personal_history' ? (s.personal_history?.length ? s.personal_history : s.social_history) : s[f];
+
+function caseSheet(r, s, docMeds, docLabs) {
+  const editing = editingId === r.id;
+  const inputs = {};
+  const fieldView = (f) => {
+    const v = getField(s, f);
+    if (editing) {
+      const ta = h('textarea', { class: 'input', rows: Array.isArray(v) ? Math.max(2, (v?.length ?? 0) + 1) : 3 },
+        Array.isArray(v) || v == null ? (v ?? []).join('\n') : v);
+      inputs[f] = { ta, isList: Array.isArray(v) || (v == null && f !== 'chief_complaint' && f !== 'hpi') };
+      return h('div', {}, FIELD_LABEL[f] && h('b', { class: 'small' }, FIELD_LABEL[f]), ta, inputs[f].isList && h('span', { class: 'small muted' }, 'one item per line'));
+    }
+    if (typeof v === 'string') return h('p', { style: f === 'chief_complaint' ? 'font-weight:700' : '' }, v || '—');
+    return h('div', {}, FIELD_LABEL[f] && h('b', { class: 'small' }, FIELD_LABEL[f]), list(v, f === 'allergies' ? 'NKDA / not reported' : 'None reported'));
+  };
+
+  const extras = {
+    hpi: !editing && h('div', {},
+      (s.symptoms ?? r.symptoms)?.length > 0 && h('div', { class: 'scroll-x', style: 'margin-top:8px' }, h('table', { class: 't' },
+        h('tr', {}, h('th', {}, 'Symptom'), h('th', {}, 'Duration'), h('th', {}, 'Severity')),
+        (s.symptoms ?? r.symptoms).map((x) => h('tr', {}, h('td', {}, x.name), h('td', {}, x.duration), h('td', {}, x.severity))))),
+      s.pertinent_negatives?.length > 0 && h('p', { class: 'small', style: 'margin-top:6px' }, h('b', {}, 'Denies: '), s.pertinent_negatives.join(', '))),
+    drug: docMeds.length > 0 && h('div', { class: 'scroll-x', style: 'margin-top:8px' }, h('p', { class: 'small muted' }, 'Read from scanned prescriptions:'),
+      h('table', { class: 't' }, h('tr', {}, h('th', {}, 'Medicine'), h('th', {}, 'Dose'), h('th', {}, 'Freq'), h('th', {}, 'Date')),
+        docMeds.map((m) => h('tr', {}, h('td', {}, m.name, m.confidence === 'low' ? ' ⚠' : '', m.generic ? h('div', { class: 'small muted' }, m.generic) : null),
+          h('td', {}, m.strength), h('td', {}, m.frequency), h('td', {}, isoDateOrNull(m.date) ?? '—'))))),
+    inv: docLabs.length > 0 && h('div', { class: 'scroll-x', style: 'margin-top:8px' }, h('table', { class: 't' },
+      h('tr', {}, h('th', {}, 'Date'), h('th', {}, 'Test'), h('th', {}, 'Value'), h('th', {}, 'Ref')),
+      docLabs.map((l) => h('tr', {}, h('td', { class: 'small' }, isoDateOrNull(l.date) ?? '—'), h('td', {}, l.test),
+        h('td', { class: l.flag === 'high' ? 'flag-high' : l.flag === 'low' ? 'flag-low' : '' }, `${l.value} ${l.unit}${l.flag === 'high' ? ' ↑' : l.flag === 'low' ? ' ↓' : ''}`),
+        h('td', { class: 'small muted' }, l.reference_range))))),
+  };
+
+  const review = r.summary_status ?? 'draft';
+  const reviewBar = editing
+    ? h('div', { class: 'row' },
+      h('button', { class: 'btn btn-sm', onclick: () => { editingId = null; renderCase(); } }, 'Cancel'),
+      h('button', { class: 'btn btn-primary btn-sm', onclick: () => saveEdits(r, inputs) }, '💾 Save amendments'))
+    : h('div', { class: 'row' },
+      r.summary && h('span', { class: `review-chip review-${review}` }, REVIEW_LABEL[review]),
+      r.summary && viewLang.get(r.id) !== 'hi' && h('button', { class: 'btn btn-sm', onclick: () => { editingId = r.id; renderCase(); } }, '✏️ Edit'),
+      r.summary && review !== 'accepted' && h('button', { class: 'btn btn-sm', onclick: () => setReview(r, 'accepted') }, '✔ Accept'),
+      r.summary && review !== 'rejected' && h('button', { class: 'btn btn-sm', onclick: () => setReview(r, 'rejected') }, '✖ Reject'));
+
+  return h('div', { class: `card panel wide case-sheet ${review === 'rejected' ? 'rejected' : ''}` },
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:6px' },
+      h('h3', { style: 'margin:0' }, '📋 Case sheet', h('span', { class: 'ai-tag' }, 'AI draft · physician-controlled')), reviewBar),
+    review === 'rejected' && h('p', { class: 'small', style: 'color:var(--red);font-weight:600' }, 'Rejected — rely on your own history. The raw answers below are still valid.'),
+    h('ol', { class: 'sheet' }, CASE_SHEET.map(([key, name, fields]) => h('li', {},
+      h('div', { class: 'sheet-title' }, name),
+      h('div', { class: 'sheet-body' }, fields.map(fieldView), extras[key] || null)))));
+}
+
+async function saveEdits(r, inputs) {
+  const next = structuredClone(r.summary ?? {});
+  for (const [f, { ta, isList }] of Object.entries(inputs)) {
+    const value = isList ? ta.value.split('\n').map((x) => x.trim()).filter(Boolean) : ta.value.trim();
+    if (f === 'ros_positives' || f === 'ros_negatives') {
+      next.review_of_systems = { ...(next.review_of_systems ?? {}), [f === 'ros_positives' ? 'positives' : 'negatives']: value };
+    } else next[f] = value;
+  }
+  try {
+    await update(r.id, { summary: next, summary_status: 'amended', summary_reviewed_by: doctorName() || null });
+    editingId = null;
+    toast('Amendments saved', 'ok');
+    renderQueue();
+    renderCase();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function setReview(r, status) {
+  try {
+    await update(r.id, { summary_status: status, summary_reviewed_by: doctorName() || null });
+    renderCase();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function timelinePanel(r) {
+  const body = h('div', { class: 'muted small' }, 'Loading earlier records…');
+  patientHistory(r.patient_id).then(({ records, visits }) => {
+    const items = [
+      ...visits.filter((v) => v.id !== r.id).map((v) => ({ date: v.created_at, icon: '🩺', title: `OPD visit · ${SYSTEM_LABEL[v.medical_system] ?? ''}`,
+        detail: [v.summary?.chief_complaint, v.final_diagnosis && `Dx: ${v.final_diagnosis}`].filter(Boolean).join(' — ') })),
+      ...records.filter((d) => d.intake_id !== r.id).map((d) => ({ date: d.doc_date ?? d.created_at, undated: !d.doc_date, icon: d.doc_type === 'lab_report' ? '🧪' : d.doc_type === 'discharge_summary' ? '🏥' : '💊',
+        title: d.title ?? d.doc_type, detail: [
+          ...(d.extracted?.diagnoses ?? []),
+          ...(d.extracted?.medicines ?? []).slice(0, 4).map((m) => `${m.name} ${m.strength ?? ''}`.trim()),
+          ...(d.extracted?.lab_results ?? []).filter((l) => l.flag === 'high' || l.flag === 'low').map((l) => `${l.test} ${l.value}${l.unit ? ' ' + l.unit : ''} ${l.flag === 'high' ? '↑' : '↓'}`),
+        ].join(' · ') })),
+      ...(r.documents ?? []).map((d) => ({ date: isoDateOrNull(d.extracted?.date), undated: !isoDateOrNull(d.extracted?.date), icon: '📸', title: `${d.extracted?.title ?? d.name} (scanned today)`,
+        detail: (d.extracted?.lab_results ?? []).filter((l) => l.flag === 'high' || l.flag === 'low').map((l) => `${l.test} ${l.value} ${l.flag === 'high' ? '↑' : '↓'}`).join(' · ') })),
+    ].sort((a, b) => new Date(a.date ?? 0) - new Date(b.date ?? 0));
+    body.replaceWith(items.length
+      ? h('div', { class: 'mini-timeline' }, items.map((it) => h('div', { class: 'mt-row' },
+        h('span', { class: 'mt-date' }, it.undated ? 'undated' : fmtDate(it.date)), h('span', {}, it.icon),
+        h('div', {}, h('b', { class: 'small' }, it.title), it.detail && h('div', { class: 'small muted' }, it.detail)))))
+      : h('p', { class: 'muted small' }, 'No earlier visits or documents for this patient.'));
+  }).catch(() => body.replaceWith(h('p', { class: 'muted small' }, 'Timeline unavailable (run the latest supabase/schema.sql).')));
+  return h('div', { class: 'card panel wide' }, h('h3', {}, '🕒 Medical timeline', h('span', { class: 'small muted', style: 'text-transform:none;letter-spacing:0' }, 'oldest → newest')), body);
+}
+
 function renderCase() {
   const r = intakes.get(selectedId);
   const root = $('#case');
   if (!r) { root.replaceChildren(h('div', { class: 'case-empty' }, 'Select a patient.')); return; }
   const p = r.patient ?? {};
-  const s = r.summary ?? {};
+  const hi = viewLang.get(r.id) === 'hi';
+  const tKey = `${r.id}:${r.updated_at}`;
+  if (hi && !translated.has(tKey) && r.summary) {
+    root.replaceChildren(h('div', { class: 'loading' }, h('div', { class: 'spinner' }), 'हिन्दी में अनुवाद हो रहा है… (Gemini)'));
+    translateSummary(r.summary, 'hi').then((ts) => { translated.set(tKey, ts); renderCase(); })
+      .catch((e) => { toast(e.message, 'error'); viewLang.set(r.id, 'en'); renderCase(); });
+    return;
+  }
+  const s = (hi ? translated.get(tKey) : r.summary) ?? {};
   const flags = [...new Set([...(r.red_flags ?? []).map((f) => f.flag), ...(s.red_flags ?? [])])];
   const docMeds = (r.documents ?? []).flatMap((d) => (d.extracted?.medicines ?? []).map((m) => ({ ...m, date: d.extracted.date })));
   const docLabs = (r.documents ?? []).flatMap((d) => (d.extracted?.lab_results ?? []).map((l) => ({ ...l, date: d.extracted.date })));
   const qa = answersForDoctor(r.answers ?? {});
+  const c = r.consent ?? {};
 
   const notes = h('textarea', { class: 'input', rows: 4, placeholder: 'Examination findings, plan…' }, r.doctor_notes ?? '');
   const dx = h('input', { class: 'input', placeholder: 'Final / working diagnosis', value: r.final_diagnosis ?? '' });
@@ -140,9 +300,14 @@ function renderCase() {
   if (r.status === 'waiting' || r.status === 'in_progress') {
     actions.push(h('button', { class: 'btn btn-primary', onclick: () => update(r.id, { status: 'in_consultation' }).then(() => { renderQueue(); renderCase(); }) }, '▶ Start consultation'));
   }
-  actions.push(h('button', { class: 'btn', onclick: (e) => regenerate(r, e.currentTarget) }, r.summary ? '↻ Regenerate summary' : '✨ Generate summary'));
+  if (r.summary) {
+    actions.push(h('div', { class: 'seg' },
+      h('button', { class: hi ? '' : 'on', onclick: () => { viewLang.set(r.id, 'en'); renderCase(); } }, 'EN'),
+      h('button', { class: hi ? 'on' : '', onclick: () => { editingId = null; viewLang.set(r.id, 'hi'); renderCase(); } }, 'हिं')));
+  }
+  actions.push(h('button', { class: 'btn', onclick: (e) => regenerate(r, e.currentTarget) }, r.summary ? '↻ Regenerate' : '✨ Generate summary'));
   if (r.status !== 'completed') {
-    actions.push(h('button', { class: 'btn btn-primary', onclick: () => signOff(r, notes.value, dx.value) }, '✔ Sign off'));
+    actions.push(h('button', { class: 'btn btn-primary', onclick: () => signOff(r, notes.value, dx.value) }, '✔ Sign off & push to HIS'));
   } else {
     actions.push(h('button', { class: 'btn', onclick: () => downloadJson(buildFhirBundle(p, r), `nidan-${tokenLabel(r.token_no)}-fhir.json`) }, '⬇ FHIR bundle'));
   }
@@ -151,69 +316,37 @@ function renderCase() {
     h('div', { class: 'case-head' },
       h('div', {},
         h('div', { class: 'row' }, h('span', { class: 'eyebrow' }, tokenLabel(r.token_no)), tri(r.triage_level),
-          h('span', { class: 'chip' }, SYSTEM_LABEL[r.medical_system]), h('span', { class: 'chip' }, STATUS_LABEL[r.status])),
+          h('span', { class: 'chip' }, SYSTEM_LABEL[r.medical_system]), h('span', { class: 'chip' }, STATUS_LABEL[r.status]),
+          r.his_pushed_at && h('span', { class: 'chip chip-ok' }, `✓ Pushed to HIS ${new Date(r.his_pushed_at).toLocaleTimeString()}`)),
         h('h2', { style: 'margin-top:6px' }, p.full_name ?? 'Unknown patient'),
         h('p', { class: 'muted' }, [p.age != null && `${p.age} y`, p.gender, p.abha_id && `ABHA ${p.abha_id}`, `via ${AUTH_LABEL[p.auth_method] ?? '—'}`,
-          `${langName(r.language)} · ${r.input_mode ?? '—'} intake`, `waiting ${timeAgo(r.created_at)}`].filter(Boolean).join(' · '))),
+          `${langName(r.language)} · ${r.input_mode ?? '—'} intake`, `waiting ${timeAgo(r.created_at)}`].filter(Boolean).join(' · ')),
+        r.consent && h('p', { class: 'small muted' }, '🔒 Consent: ', [c.history && 'history', c.share && 'share with HIS', c.store_records && 'store records', c.abha_link && 'ABHA link'].filter(Boolean).join(' · '),
+          c.withdrawn_at ? ' (records consent withdrawn)' : '')),
       h('div', { class: 'actions' }, actions)),
 
     r.status === 'in_progress' && h('p', { class: 'small muted', style: 'margin-top:10px' }, '⏳ Patient is still answering questions — this view updates live.'),
     h('div', { class: 'one-liner' }, s.one_liner ?? r.transcript_english ?? 'Summary not generated yet.'),
     flags.length > 0 && h('div', { class: 'flags' }, h('b', {}, '🚨 Red flags'), h('ul', {}, flags.map((f) => h('li', {}, f)))),
+    s.medication_alerts?.length > 0 && h('div', { class: 'flags med-alerts' }, h('b', {}, '💊 Medication alerts ', h('span', { class: 'ai-tag' }, 'AI · verify')),
+      h('ul', {}, s.medication_alerts.map((m) => h('li', {}, h('span', { class: `sev sev-${m.severity}` }, m.severity), ` ${m.type}: `, h('b', {}, (m.drugs ?? []).join(' + ')), ` — ${m.detail}`)))),
     s.triage_reason && h('p', { class: 'small muted', style: 'margin-top:8px' }, `Triage: ${s.triage_reason}`),
     r.signed_off_at && h('div', { class: 'signed' }, `✔ Signed off by ${r.signed_off_by || '—'} at ${new Date(r.signed_off_at).toLocaleTimeString()}`),
 
     h('div', { class: 'case-grid' },
-      h('div', { class: 'card panel wide' }, h('h3', {}, 'Presenting complaint'),
-        h('p', { style: 'font-weight:700' }, s.chief_complaint ?? '—'),
-        h('p', { style: 'margin-top:6px' }, s.hpi ?? r.transcript_english ?? ''),
-        (s.symptoms ?? r.symptoms)?.length > 0 && h('div', { class: 'scroll-x', style: 'margin-top:10px' }, h('table', { class: 't' },
-          h('tr', {}, h('th', {}, 'Symptom'), h('th', {}, 'Duration'), h('th', {}, 'Severity')),
-          (s.symptoms ?? r.symptoms).map((x) => h('tr', {}, h('td', {}, x.name), h('td', {}, x.duration), h('td', {}, x.severity))))),
-        s.pertinent_negatives?.length > 0 && h('p', { class: 'small', style: 'margin-top:8px' }, h('b', {}, 'Denies: '), s.pertinent_negatives.join(', '))),
-
-      panel('History', h('div', { class: 'stack', style: 'gap:10px' },
-        h('div', {}, h('b', { class: 'small' }, 'Past'), list(s.past_history)),
-        h('div', {}, h('b', { class: 'small' }, 'Allergies'), list(s.allergies, 'NKDA / not reported')),
-        h('div', {}, h('b', { class: 'small' }, 'Social'), list(s.social_history)))),
-
-      panel('Current medications', list(s.current_medications),
-        docMeds.length > 0 && h('div', { class: 'scroll-x', style: 'margin-top:10px' }, h('p', { class: 'small muted' }, 'From scanned prescriptions:'),
-          h('table', { class: 't' }, h('tr', {}, h('th', {}, 'Medicine'), h('th', {}, 'Dose'), h('th', {}, 'Freq'), h('th', {}, 'Date')),
-            docMeds.map((m) => h('tr', {}, h('td', {}, m.name, m.confidence === 'low' ? ' ⚠' : '', m.generic ? h('div', { class: 'small muted' }, m.generic) : null),
-              h('td', {}, m.strength), h('td', {}, m.frequency), h('td', {}, m.date)))))),
-
-      docLabs.length > 0 && panel('Lab values (scanned)', h('div', { class: 'scroll-x' }, h('table', { class: 't' },
-        h('tr', {}, h('th', {}, 'Test'), h('th', {}, 'Value'), h('th', {}, 'Ref'), h('th', {}, 'Date')),
-        docLabs.map((l) => h('tr', {}, h('td', {}, l.test), h('td', { class: l.flag === 'high' ? 'flag-high' : l.flag === 'low' ? 'flag-low' : '' }, `${l.value} ${l.unit}`),
-          h('td', { class: 'small muted' }, l.reference_range), h('td', { class: 'small' }, l.date)))))),
+      caseSheet(r, s, docMeds, docLabs),
+      timelinePanel(r),
 
       aiPanel('Considerations',
-        s.considerations?.length ? h('div', { class: 'consider' }, s.considerations.map((c) => h('div', {},
-          h('b', {}, c.condition), ' ', h('span', { class: 'chip' }, c.likelihood), h('p', { class: 'small muted' }, c.reasoning)))) : h('p', { class: 'muted small' }, '—'),
-        s.icd11?.length > 0 && h('p', { class: 'small', style: 'margin-top:8px' }, h('b', {}, 'ICD-11 (provisional): '), s.icd11.map((c) => `${c.code ? c.code + ' ' : ''}${c.title}`).join('; '))),
+        s.considerations?.length ? h('div', { class: 'consider' }, s.considerations.map((x) => h('div', {},
+          h('b', {}, x.condition), ' ', h('span', { class: 'chip' }, x.likelihood), h('p', { class: 'small muted' }, x.reasoning)))) : h('p', { class: 'muted small' }, '—'),
+        s.icd11?.length > 0 && h('p', { class: 'small', style: 'margin-top:8px' }, h('b', {}, 'ICD-11 (provisional): '), s.icd11.map((x) => `${x.code ? x.code + ' ' : ''}${x.title}`).join('; '))),
 
       aiPanel('Ask / examine', h('div', { class: 'stack', style: 'gap:10px' },
         h('div', {}, h('b', { class: 'small' }, 'Questions to clarify'), list(s.questions_for_doctor, '—')),
         h('div', {}, h('b', { class: 'small' }, 'Investigations to consider'), list(s.suggested_investigations, '—')))),
 
-      r.ayush && h('div', { class: 'card panel wide' },
-        h('h3', {}, '🌿 Dashavidha Pariksha'),
-        h('div', { class: 'case-grid', style: 'margin-top:0' },
-          h('div', {}, h('p', { class: 'eyebrow' }, 'Prakriti (constitution)'), doshaBars(r.ayush.prakriti),
-            s.ayush?.prakriti_assessment && h('p', { class: 'small', style: 'margin-top:8px' }, s.ayush.prakriti_assessment)),
-          h('div', {}, h('p', { class: 'eyebrow' }, 'Vikriti (current imbalance)'), doshaBars(r.ayush.vikriti),
-            s.ayush?.vikriti_assessment && h('p', { class: 'small', style: 'margin-top:8px' }, s.ayush.vikriti_assessment))),
-        h('div', { class: 'scroll-x', style: 'margin-top:14px' }, h('table', { class: 't' },
-          h('tr', {}, h('th', {}, '#'), h('th', {}, 'Pariksha'), h('th', {}, 'Patient-reported / computed')),
-          r.ayush.dashavidha.map((d, i) => h('tr', {}, h('td', {}, i + 1), h('td', {}, h('b', {}, d.name), h('div', { class: 'small muted' }, d.meaning)),
-            h('td', {}, d.exam ? h('span', { class: 'muted' }, '🩺 Requires physician examination') : d.value ?? h('span', { class: 'muted' }, 'Not reported')))),
-          r.ayush.mala && h('tr', {}, h('td', {}), h('td', {}, h('b', {}, 'Mala'), h('div', { class: 'small muted' }, 'Bowel habit')), h('td', {}, r.ayush.mala)))),
-        s.ayush?.namaste?.length > 0 && h('div', { style: 'margin-top:14px' },
-          h('p', { class: 'eyebrow' }, 'NAMASTE terminology suggestions ', h('span', { class: 'ai-tag' }, 'AI · verify on portal')),
-          h('div', { class: 'consider', style: 'margin-top:6px' }, s.ayush.namaste.map((n) => h('div', {},
-            h('b', {}, n.term), n.code && h('span', { class: 'chip', style: 'margin-left:6px' }, n.code), h('p', { class: 'small muted' }, n.rationale))))),
-        s.ayush?.ayush_suggestions?.length > 0 && h('div', { style: 'margin-top:12px' }, h('p', { class: 'eyebrow' }, 'Pathya / lifestyle to consider'), list(s.ayush.ayush_suggestions))),
+      r.ayush && ayushPanel(r.ayush, s),
 
       h('div', { class: 'card panel wide' }, h('h3', {}, 'Doctor notes'),
         h('div', { class: 'stack', style: 'gap:10px' }, dx, notes)),
@@ -223,12 +356,44 @@ function renderCase() {
       h('div', { class: 'card panel wide' },
         h('details', { class: 'raw' }, h('summary', {}, `Questionnaire answers (${qa.length})`),
           h('div', { class: 'scroll-x', style: 'margin-top:10px' }, h('table', { class: 't' },
-            qa.map((x) => h('tr', {}, h('td', { class: 'small' }, x.dasha ? `🌿 ${x.question}` : x.question), h('td', {}, h('b', {}, x.answer))))))),
+            qa.flatMap((x, i) => [
+              (i === 0 || qa[i - 1].section !== x.section) && h('tr', {}, h('th', { colspan: 2 }, SECTIONS[x.section] ?? x.section)),
+              h('tr', {}, h('td', { class: 'small' }, x.ai ? `✨ ${x.question}` : x.dasha ? `🌿 ${x.question}` : x.question), h('td', {}, h('b', {}, x.answer))),
+            ])))),
         h('details', { class: 'raw', style: 'margin-top:10px' }, h('summary', {}, 'Original patient words'),
           h('p', { style: 'margin-top:8px' }, r.transcript_original ?? '—'),
           h('p', { class: 'muted small', style: 'margin-top:6px' }, r.transcript_english ?? ''))),
     ),
   ].filter((n) => n instanceof Node));
+}
+
+function ayushPanel(ay, s) {
+  const extra = [
+    ay.agni && ['Agni', 'Digestive fire', ay.agni],
+    ay.koshtha && ['Koshtha', 'Bowel nature', ay.koshtha],
+    ay.mala && ['Mala', 'Bowel habit', ay.mala],
+    ay.mutra && ['Mutra', 'Urine', ay.mutra],
+    ay.nidana?.length && ['Nidana', 'Causative factors', ay.nidana.join(', ')],
+    ay.ahara?.length && ['Ahara', 'Diet pattern', ay.ahara.join(', ')],
+    ay.vihara?.length && ['Vihara', 'Lifestyle', ay.vihara.join(', ')],
+  ].filter(Boolean);
+  return h('div', { class: 'card panel wide' },
+    h('h3', {}, '🌿 Dashavidha Pariksha · Ahara-Vihara'),
+    h('div', { class: 'case-grid', style: 'margin-top:0' },
+      h('div', {}, h('p', { class: 'eyebrow' }, 'Prakriti (constitution)'), doshaBars(ay.prakriti),
+        s.ayush?.prakriti_assessment && h('p', { class: 'small', style: 'margin-top:8px' }, s.ayush.prakriti_assessment)),
+      h('div', {}, h('p', { class: 'eyebrow' }, 'Vikriti (current imbalance)'), doshaBars(ay.vikriti),
+        s.ayush?.vikriti_assessment && h('p', { class: 'small', style: 'margin-top:8px' }, s.ayush.vikriti_assessment))),
+    h('div', { class: 'scroll-x', style: 'margin-top:14px' }, h('table', { class: 't' },
+      h('tr', {}, h('th', {}, '#'), h('th', {}, 'Pariksha'), h('th', {}, 'Patient-reported / computed')),
+      ay.dashavidha.map((d, i) => h('tr', {}, h('td', {}, i + 1), h('td', {}, h('b', {}, d.name), h('div', { class: 'small muted' }, d.meaning)),
+        h('td', {}, d.exam ? h('span', { class: 'muted' }, '🩺 Requires physician examination') : d.value ?? h('span', { class: 'muted' }, 'Not reported')))),
+      extra.map(([name, meaning, value]) => h('tr', {}, h('td', {}), h('td', {}, h('b', {}, name), h('div', { class: 'small muted' }, meaning)), h('td', {}, value))))),
+    s.ayush?.namaste?.length > 0 && h('div', { style: 'margin-top:14px' },
+      h('p', { class: 'eyebrow' }, 'NAMASTE terminology suggestions ', h('span', { class: 'ai-tag' }, 'AI · verify on portal')),
+      h('div', { class: 'consider', style: 'margin-top:6px' }, s.ayush.namaste.map((n) => h('div', {},
+        h('b', {}, n.term), n.code && h('span', { class: 'chip', style: 'margin-left:6px' }, n.code), h('p', { class: 'small muted' }, n.rationale))))),
+    s.ayush?.ayush_suggestions?.length > 0 && h('div', { style: 'margin-top:12px' }, h('p', { class: 'eyebrow' }, 'Pathya / lifestyle to consider'), list(s.ayush.ayush_suggestions)));
 }
 
 function chatPanel(r) {
@@ -246,7 +411,8 @@ function chatPanel(r) {
     box.append(pending);
     box.scrollTop = box.scrollHeight;
     try {
-      const ctx = { ...buildCaseContext(r.patient, r), ai_summary: r.summary, doctor_notes: r.doctor_notes };
+      const past = await patientHistory(r.patient_id).then((x) => x.records).catch(() => []);
+      const ctx = { ...buildCaseContext(r.patient, r, past), ai_summary: r.summary, doctor_notes: r.doctor_notes };
       const a = await askAboutCase(ctx, q, history.slice(0, -1));
       history.push({ role: 'ai', text: a });
       pending.className = 'msg ai';
@@ -266,22 +432,35 @@ async function regenerate(r, btn) {
   btn.disabled = true;
   btn.textContent = 'Generating…';
   try {
-    const summary = await generateSummary(buildCaseContext(r.patient, r));
-    await update(r.id, { summary });
+    const past = await patientHistory(r.patient_id).then((x) => x.records).catch(() => []);
+    const summary = await generateSummary(buildCaseContext(r.patient, r, past));
+    await update(r.id, { summary, summary_status: 'draft' });
+    viewLang.set(r.id, 'en');
     toast('Summary updated', 'ok');
   } catch (e) { toast(e.message, 'error'); }
   renderQueue();
   renderCase();
 }
 
+/** Sign-off: close the visit, build the FHIR bundle, push it to the HIS outbox, and download a copy. */
 async function signOff(r, notes, dx) {
-  const doctor = nameInput.value.trim();
+  const doctor = doctorName();
   if (!doctor) { nameInput.focus(); return toast('Enter your name (top right) to sign off.', 'error'); }
-  if (!confirm(`Sign off ${r.patient?.full_name}'s case and export FHIR bundle?`)) return;
+  const unreviewed = r.summary && (r.summary_status ?? 'draft') === 'draft';
+  if (!confirm(`${unreviewed ? 'The AI summary has not been reviewed — it will be marked as accepted.\n\n' : ''}Sign off ${r.patient?.full_name}'s case and push the record to the HIS?`)) return;
   try {
-    await update(r.id, { status: 'completed', doctor_notes: notes, final_diagnosis: dx, signed_off_by: doctor, signed_off_at: new Date().toISOString() });
-    downloadJson(buildFhirBundle(r.patient, intakes.get(r.id)), `nidan-${tokenLabel(r.token_no)}-fhir.json`);
-    toast('Signed off · FHIR bundle exported', 'ok');
+    const now = new Date().toISOString();
+    await update(r.id, {
+      status: 'completed', doctor_notes: notes, final_diagnosis: dx, signed_off_by: doctor, signed_off_at: now,
+      ...(unreviewed ? { summary_status: 'accepted', summary_reviewed_by: doctor } : {}),
+    });
+    const bundle = buildFhirBundle(r.patient, intakes.get(r.id));
+    const sb = await db();
+    const { error } = await sb.from('his_outbox').insert({ intake_id: r.id, patient_id: r.patient_id, bundle });
+    if (error) toast(`HIS push failed: ${error.message}`, 'error');
+    else await update(r.id, { his_pushed_at: new Date().toISOString() });
+    downloadJson(bundle, `nidan-${tokenLabel(r.token_no)}-fhir.json`);
+    toast(error ? 'Signed off · FHIR bundle downloaded' : 'Signed off · pushed to HIS · FHIR bundle downloaded', 'ok');
     selectedId = sortedQueue().active[0]?.id ?? null;
     renderQueue();
     renderCase();

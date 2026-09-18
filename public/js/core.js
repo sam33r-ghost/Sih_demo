@@ -1,9 +1,27 @@
 // Shared runtime: config, Supabase client, Gemini proxy, small DOM helpers.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
 
+const ACCESS_KEY = 'nidan_access_code';
+const readCode = () => { try { return localStorage.getItem(ACCESS_KEY) || ''; } catch { return ''; } };
+
+/**
+ * fetch() for our own API. Public deployments can set SITE_PASSWORD; the server then answers 401
+ * until the browser sends the code, which we ask for once and remember on this device.
+ */
+export async function apiFetch(url, opts = {}) {
+  const code = readCode();
+  const headers = { ...(opts.headers || {}), ...(code ? { 'x-nidan-key': code } : {}) };
+  const res = await fetch(url, { ...opts, headers });
+  if (res.status !== 401) return res;
+  const entered = prompt('Access code for this Nidan demo:');
+  if (!entered) return res;
+  try { localStorage.setItem(ACCESS_KEY, entered.trim()); } catch { /* storage blocked */ }
+  return fetch(url, { ...opts, headers: { ...(opts.headers || {}), 'x-nidan-key': entered.trim() } });
+}
+
 let configPromise;
 export function getConfig() {
-  configPromise ??= fetch('/api/config').then((r) => r.json());
+  configPromise ??= apiFetch('/api/config').then((r) => r.json());
   return configPromise;
 }
 
@@ -11,6 +29,7 @@ let client;
 export async function db() {
   if (client) return client;
   const cfg = await getConfig();
+  if (cfg.supabaseError) throw new Error(`${cfg.supabaseError} Update .env and restart the server.`);
   if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
     throw new Error('Supabase is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in .env and restart the server.');
   }
@@ -20,19 +39,22 @@ export async function db() {
 
 /** Throw on Supabase errors so callers can use plain try/catch. */
 export function must({ data, error }) {
-  if (error) throw new Error(error.message);
-  return data;
+  if (!error) return data;
+  const outdated = /schema cache|does not exist|column .* not found/i.test(error.message);
+  throw new Error(outdated
+    ? `Database needs updating — run supabase/schema.sql in the Supabase SQL editor. (${error.message})`
+    : error.message);
 }
 
 /**
  * Call Gemini through the local proxy.
  * parts: [{text}, {inline_data: {mime_type, data}}]; schema: OpenAPI-subset response schema.
  */
-export async function gemini({ system, parts, schema, temperature }) {
-  const res = await fetch('/api/gemini', {
+export async function gemini({ system, parts, schema, temperature, fast = false }) {
+  const res = await apiFetch('/api/gemini', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ system, parts, schema, temperature }),
+    body: JSON.stringify({ system, parts, schema, temperature, fast }),
   });
   const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   if (!res.ok) throw new Error(data.error || `Gemini request failed (${res.status})`);
@@ -85,7 +107,40 @@ export async function shrinkImage(file, maxSide = 1600) {
   });
   canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
   const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.85));
-  return { base64: await blobToBase64(blob), mime: 'image/jpeg', preview: canvas.toDataURL('image/jpeg', 0.5) };
+  // ~15 KB thumbnail for the health-record vault (only saved if the patient consents)
+  const ts = Math.min(1, 320 / Math.max(bmp.width, bmp.height));
+  const thumb = Object.assign(document.createElement('canvas'), { width: Math.round(bmp.width * ts), height: Math.round(bmp.height * ts) });
+  thumb.getContext('2d').drawImage(bmp, 0, 0, thumb.width, thumb.height);
+  return {
+    base64: await blobToBase64(blob), mime: 'image/jpeg',
+    preview: canvas.toDataURL('image/jpeg', 0.5), thumb: thumb.toDataURL('image/jpeg', 0.6),
+  };
+}
+
+/** YYYY-MM-DD or null — Gemini writes "Not legible" when it can't read a date. */
+export const isoDateOrNull = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(s ?? '') && !Number.isNaN(Date.parse(s)) ? s : null);
+
+/** Accessibility preferences shared by the kiosk and the patient dashboard. */
+export function initA11y({ onChange } = {}) {
+  let prefs = { guide: false, large: false, contrast: false };
+  try { prefs = { ...prefs, ...JSON.parse(localStorage.getItem('nidan_a11y') || '{}') }; } catch { /* storage blocked */ }
+  const apply = () => {
+    document.body.classList.toggle('large-text', prefs.large);
+    document.body.classList.toggle('high-contrast', prefs.contrast);
+    for (const k of Object.keys(prefs)) {
+      const b = document.querySelector(`[data-a11y="${k}"]`);
+      if (b) { b.classList.toggle('on', prefs[k]); b.setAttribute('aria-pressed', String(prefs[k])); }
+    }
+  };
+  document.querySelectorAll('[data-a11y]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.a11y;
+    prefs[k] = !prefs[k];
+    try { localStorage.setItem('nidan_a11y', JSON.stringify(prefs)); } catch { /* ignore */ }
+    apply();
+    onChange?.(k, prefs[k]);
+  }));
+  apply();
+  return prefs;
 }
 
 export function timeAgo(iso) {
