@@ -29,7 +29,7 @@ create table if not exists public.intakes (
   status               text not null default 'in_progress'
                          check (status in ('in_progress', 'waiting', 'in_consultation', 'completed')),
   medical_system       text not null default 'allopathic'
-                         check (medical_system in ('allopathic', 'ayurvedic', 'integrative')),
+                         check (medical_system in ('allopathic', 'ayurvedic', 'integrative', 'unani', 'siddha', 'homoeopathy', 'yoga_naturopathy', 'sowa_rigpa')),
   language             text not null default 'en',
   input_mode           text,                         -- voice | icons | text
   transcript_original  text,
@@ -137,6 +137,10 @@ alter table public.intakes add column if not exists his_pushed_at       timestam
 alter table public.intakes drop constraint if exists intakes_summary_status_check;
 alter table public.intakes add constraint intakes_summary_status_check
   check (summary_status in ('draft', 'accepted', 'amended', 'rejected'));
+-- the whole AYUSH umbrella (databases created earlier only allowed the first three)
+alter table public.intakes drop constraint if exists intakes_medical_system_check;
+alter table public.intakes add constraint intakes_medical_system_check
+  check (medical_system in ('allopathic', 'ayurvedic', 'integrative', 'unani', 'siddha', 'homoeopathy', 'yoga_naturopathy', 'sowa_rigpa'));
 
 -- Personal health record vault (patient dashboard + chronological timeline for the doctor)
 create table if not exists public.medical_records (

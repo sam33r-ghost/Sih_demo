@@ -1,6 +1,7 @@
 // Every AI task Nidan performs lives here, each with a strict JSON response schema.
 import { ai, langName } from './core.js';
 import { SYMPTOM_KEYS, answersForDoctor } from './questions.js';
+import { SYSTEM_ORDER, systemOf, systemName } from './ayush.js';
 
 /**
  * De-identified case context sent to the AI: no name, phone or ABHA number leaves the database.
@@ -10,7 +11,7 @@ export function buildCaseContext(patient, intake, pastRecords = []) {
   return {
     patient: { age: patient?.age ?? null, gender: patient?.gender ?? null },
     visit_date: (intake.created_at ?? new Date().toISOString()).slice(0, 10),
-    medical_system: intake.medical_system,
+    medical_system: systemName(systemOf(intake)),
     patient_language_for_message: langName(intake.language),
     complaint: {
       input_mode: intake.input_mode,
@@ -20,8 +21,8 @@ export function buildCaseContext(patient, intake, pastRecords = []) {
     },
     questionnaire: answersForDoctor(intake.answers ?? {}),
     rule_based_red_flags: intake.red_flags ?? [],
-    ayurveda_dashavidha: intake.ayush ? { ...intake.ayush, exam: undefined, samprapti: undefined } : null,
-    ayurveda_physician_examination: intake.ayush?.exam ?? null,
+    ayush_patient_reported: intake.ayush ? { ...intake.ayush, exam: undefined, samprapti: undefined } : null,
+    ayush_physician_examination: intake.ayush?.exam ? { system: systemName(intake.ayush.exam_system), ...intake.ayush.exam } : null,
     ayurveda_samprapti_by_physician: intake.ayush?.samprapti ?? null,
     scanned_documents: (intake.documents ?? []).map((d) => d.extracted),
     earlier_records_from_health_vault: pastRecords.map((r) => ({ date: r.doc_date, type: r.doc_type, ...r.extracted })),
@@ -33,7 +34,7 @@ const ARR = (items, description) => ({ type: 'ARRAY', items, description });
 const OBJ = (properties, required = Object.keys(properties)) => ({ type: 'OBJECT', properties, required });
 const ENUM = (values, description) => ({ type: 'STRING', enum: values, description });
 
-const CLINICAL_SYSTEM = `You are Nidan, a clinical intake assistant in a busy Indian hospital OPD (allopathic and AYUSH).
+const CLINICAL_SYSTEM = `You are Nidan, a clinical intake assistant in a busy Indian hospital OPD covering modern medicine and every AYUSH system (Ayurveda, Yoga & Naturopathy, Unani, Siddha, Sowa-Rigpa, Homoeopathy).
 You support doctors; you never diagnose or prescribe to patients.
 Rules:
 - Use only facts present in the input. Never invent symptoms, durations, values or history. If something is unknown write "Not reported".
@@ -59,8 +60,8 @@ const COMPLAINT_SCHEMA = OBJ({
   symptom_keys: ARR(ENUM(SYMPTOM_KEYS), 'Every matching category from the fixed list.'),
   red_flags: ARR(S('Emergency warning sign actually described by the patient.')),
   triage_level: ENUM(['red', 'amber', 'green'], 'red = needs immediate attention, amber = see soon, green = routine'),
-  suggested_system: ENUM(['allopathic', 'ayurvedic', 'integrative'],
-    'ayurvedic for chronic lifestyle / digestive / musculoskeletal complaints without red flags, allopathic for acute or red-flag presentations, integrative when both fit'),
+  suggested_system: ENUM(SYSTEM_ORDER,
+    'allopathic for acute or red-flag presentations; otherwise the AYUSH system that best fits: ayurvedic for chronic digestive, metabolic or musculoskeletal complaints; unani or siddha are reasonable alternatives for similar chronic complaints; homoeopathy for recurrent allergic, skin or functional complaints; yoga_naturopathy for stress, lifestyle and posture problems; integrative when an AYUSH system and modern medicine are both needed'),
   system_reason: S('One short sentence.'),
   patient_echo: S("One reassuring sentence to the patient IN THEIR LANGUAGE confirming what was understood, e.g. 'You have had fever and cough for 3 days.'"),
 });
@@ -263,18 +264,19 @@ const SUMMARY_SCHEMA = OBJ({
   icd11: ARR(OBJ({ code: S('ICD-11 MMS code, only if confident, else ""'), title: S('') }), 'Provisional, symptom-level'),
   ayush: OBJ({
     applicable: { type: 'BOOLEAN' },
-    prakriti_assessment: S('Interpret the computed Prakriti in 1–2 sentences, or "" if Prakriti was not assessed'),
-    vikriti_assessment: S('Which dosha appears aggravated and why (symptoms, Agni, Koshtha, Nidra, physician examination), or ""'),
-    agni_koshtha: S('One sentence on Agni, Koshtha, Mala, Mutra and Nidra from the answers'),
-    samprapti: S('Probable Samprapti in one line: dosha, dushya, srotas, agni, ama, or "" if insufficient data'),
-    nidana_parivarjana: ARR(S('Causative factor (Nidana) the patient should avoid, from their own answers'), 'max 4'),
+    prakriti_assessment: S('Interpret the computed constitution (Prakriti / Udal Thathuvam / nyes-pa, or Mizaj for Unani) in 1–2 sentences, or "" if not assessed'),
+    vikriti_assessment: S('Current imbalance in the terms of the visit system (dosha / Mukkutram / nyes-pa / Mizaj), with the reasons, or ""'),
+    system_assessment: S('2-3 sentences in the own framework of the chosen AYUSH system: Ayurveda: Dashavidha; Unani: Mizaj and Asbab-e-Sitta Zarooriya; Siddha: Mukkutram and Envagai Thervu; Homoeopathy: totality of symptoms (mind, generals, modalities) for repertorisation; Yoga & Naturopathy: lifestyle factors to correct; Sowa-Rigpa: nyes-pa. For modern-medicine visits, summarise the AYUSH core findings.'),
+    agni_koshtha: S('One sentence on digestion, bowels, urine and sleep from the answers, in the terms of the visit system (Agni / Koshtha only for Ayurveda and integrative visits; plain English otherwise)'),
+    samprapti: S('Ayurveda and integrative visits only: probable Samprapti in one line (dosha, dushya, srotas, agni, ama); "" for every other system or if data is insufficient'),
+    nidana_parivarjana: ARR(S('Causative factor the patient should avoid, from their own answers'), 'max 4'),
     namaste: ARR(OBJ({
-      term: S('NAMASTE Ayurveda morbidity term (Sanskrit, with English gloss)'),
+      term: S('NAMASTE morbidity term in the visit system (Ayurveda, Siddha or Unani), with English gloss'),
       code: S('NAMASTE code only if certain, otherwise ""'),
       rationale: S('Short'),
     }), 'Candidate NAMASTE terminology mappings, max 3'),
     ayush_suggestions: ARR(S('Pathya-apathya / lifestyle points for the AYUSH physician to consider, max 4')),
-  }, ['applicable', 'vikriti_assessment', 'agni_koshtha', 'namaste']),
+  }, ['applicable', 'vikriti_assessment', 'system_assessment', 'agni_koshtha', 'namaste']),
   patient_recap: S('For the patient to confirm, IN THEIR LANGUAGE (native script), 3–5 short simple sentences: what they told us (problem, since when, key answers, medicines). No medical jargon, no diagnosis.'),
   patient_message: S('2 short, kind sentences to the patient in THEIR language: what happens next. No diagnosis, no medicine advice.'),
 }, ['one_liner', 'chief_complaint', 'hpi', 'symptoms', 'past_history', 'past_surgical', 'current_medications', 'allergies',
@@ -289,11 +291,13 @@ Chief complaint -> HPI -> Past medical/surgical -> Drug & allergy -> Family -> P
 The question answers come from a deterministic questionnaire and are reliable; entries marked ai=true are AI follow-ups the patient answered.
 Scanned document data and health-vault records may contain OCR errors; order prior investigations by date.
 Check every medicine (reported, scanned, and from the vault) against each other, the allergies and the chronic illnesses for interactions, duplicates and contraindications.
-Every visit carries an Ayurvedic core assessment (Nidana, Agni, Koshtha / Mala, Mutra, Nidra, Ahara-Vihara), so the "ayush"
-section always applies, whatever consultation type was chosen. Ayurveda and integrated visits add the full Dashavidha Pariksha;
-it was computed deterministically from patient answers: interpret it, do not recompute it. If the physician has recorded an
-Ashtavidha / Trividha examination or Samprapti, it overrides patient-reported data.
-Map Ayurvedic findings to NAMASTE (National AYUSH Morbidity & Standardized Terminologies Electronic) terms. Only give a code if you are certain; the physician will verify on the NAMASTE portal.`,
+Every visit carries an AYUSH core assessment (causes, digestion, bowels, urine, sleep, diet and routine), so the "ayush" section
+always applies. The visit's system decides the framework: Ayurveda (Dashavidha, Prakriti), Siddha (Udal Thathuvam: Vatham, Pitham,
+Kabam), Sowa-Rigpa (rLung, mKhris-pa, Bad-kan), Unani (Mizaj), Homoeopathy (generals, mind, modalities) or Yoga & Naturopathy
+(lifestyle). Constitution and Mizaj were computed deterministically from patient answers: interpret them, do not recompute them.
+A physician examination (Ashtavidha, Envagai Thervu, Nabz-Baul-Baraz, homoeopathic case analysis, ...) overrides patient-reported data.
+Never name a homoeopathic remedy or an AYUSH medicine: suggestions are for the physician to decide.
+Map Ayurveda, Siddha or Unani findings to NAMASTE (National AYUSH Morbidity & Standardized Terminologies Electronic) terms; leave namaste empty for Homoeopathy, Yoga & Naturopathy and Sowa-Rigpa. Only give a code if you are certain; the physician will verify on the NAMASTE portal.`,
     parts: [{ text: JSON.stringify(ctx, null, 1) }],
     schema: SUMMARY_SCHEMA,
   });
