@@ -1,14 +1,15 @@
 // Patient dashboard: personal login (ID + password), chronological health timeline,
-// medical-records vault with AI document reading, Ayurveda profile (Prakriti, Agni, physician examination),
+// medical-records vault with AI document reading, AYUSH profile (constitution / Mizaj, digestion, physician examination),
 // past visits, consent management, FHIR download.
 import { $, h, db, must, toast, shrinkImage, blobToBase64, tokenLabel, isoDateOrNull, initA11y } from './core.js';
 import { extractDocument } from './ai.js';
 import { buildFhirBundle, downloadJson } from './fhir.js';
+import { SYSTEMS, EXAMS, systemOf, systemName } from './ayush.js';
 
 initA11y();
 const app = $('#app');
 const SESSION_KEY = 'nidan_patient';
-const SYSTEM_LABEL = { allopathic: 'Modern medicine', ayurvedic: 'Ayurveda', integrative: 'Ayurveda + modern' };
+const SYSTEM_LABEL = new Proxy({}, { get: (_, k) => systemName(k) });
 const STATUS_LABEL = { in_progress: 'Incomplete', waiting: 'Waiting', in_consultation: 'With doctor', completed: 'Completed' };
 
 let patient = null;
@@ -78,17 +79,18 @@ async function load() {
 function render() {
   const p = patient;
   const labs = records.flatMap((r) => r.extracted?.lab_results ?? []);
-  const tabs = [['timeline', '🕒 Timeline'], ['ayurveda', '🌿 Ayurveda'], ['records', `📄 Records (${records.length})`],
+  const tabs = [['timeline', '🕒 Timeline'], ['ayurveda', '🌿 AYUSH'], ['records', `📄 Records (${records.length})`],
     ['visits', `🩺 Visits (${visits.length})`], ['privacy', '🔒 Consent & login']];
   const views = { timeline: viewTimeline, ayurveda: viewAyurveda, records: viewRecords, visits: viewVisits, privacy: viewPrivacy };
-  const prakriti = visits.find((v) => v.ayush?.prakriti)?.ayush.prakriti;
+  const prakAy = visits.find((v) => v.ayush?.prakriti || v.ayush?.mizaj)?.ayush;
   app.replaceChildren(
     h('div', { class: 'dash-head card card-pad' },
       h('div', { class: 'avatar' }, (p.full_name ?? '?').trim()[0]?.toUpperCase()),
       h('div', { style: 'flex:1;min-width:200px' },
         h('h1', { style: 'font-size:24px' }, p.full_name),
         h('p', { class: 'muted' }, [p.age != null && `${p.age} y`, p.gender, p.abha_id && `ABHA ${p.abha_id}`, p.login_id && `ID ${p.login_id}`].filter(Boolean).join(' · ')),
-        prakriti && h('span', { class: 'ayush-badge', style: 'margin-top:6px' }, `🌿 Prakriti: ${prakriti.label}`)),
+        prakAy && h('span', { class: 'ayush-badge', style: 'margin-top:6px' }, prakAy.mizaj && !prakAy.prakriti
+          ? `🌙 Mizaj: ${prakAy.mizaj.label}` : `🌿 ${prakAy.constitution_name ?? 'Prakriti'}: ${prakAy.prakriti.label}`)),
       h('div', { class: 'stats', style: 'min-width:260px' },
         h('div', { class: 'stat' }, h('b', {}, visits.length), h('span', {}, 'Visits')),
         h('div', { class: 'stat' }, h('b', {}, records.length), h('span', {}, 'Documents')),
@@ -110,7 +112,7 @@ function viewTimeline() {
   return h('div', { class: 'timeline' }, items.map((it) => it.kind === 'visit'
     ? h('div', { class: 'tl-item' }, h('div', { class: 'tl-dot visit' }, '🩺'),
       h('div', { class: 'card tl-card' },
-        h('div', { class: 'row' }, h('b', {}, `OPD visit · ${SYSTEM_LABEL[it.v.medical_system] ?? ''}`), h('span', { class: 'chip' }, STATUS_LABEL[it.v.status]), h('span', { class: 'small muted', style: 'margin-left:auto' }, fmtDate(it.date))),
+        h('div', { class: 'row' }, h('b', {}, `OPD visit · ${SYSTEM_LABEL[systemOf(it.v)] ?? ''}`), h('span', { class: 'chip' }, STATUS_LABEL[it.v.status]), h('span', { class: 'small muted', style: 'margin-left:auto' }, fmtDate(it.date))),
         h('p', {}, it.v.summary?.chief_complaint ?? it.v.transcript_english ?? '—'),
         it.v.final_diagnosis && h('p', { class: 'small' }, h('b', {}, 'Diagnosis: '), it.v.final_diagnosis, it.v.signed_off_by ? ` — ${it.v.signed_off_by}` : '')))
     : h('div', { class: 'tl-item' }, h('div', { class: 'tl-dot' }, it.r.doc_type === 'lab_report' ? '🧪' : it.r.doc_type === 'discharge_summary' ? '🏥' : '💊'),
@@ -208,37 +210,60 @@ async function upload(files, list) {
 }
 
 const DOSHA_TEXT = {
-  Vata: 'light and quick. Warm food, a fixed routine and enough rest keep it balanced.',
-  Pitta: 'warm and sharp. Cooling food, regular meals and calm keep it balanced.',
-  Kapha: 'steady and strong. Light meals and daily activity keep it balanced.',
+  v: 'light and quick. Warm food, a fixed routine and enough rest keep it balanced.',
+  p: 'warm and sharp. Cooling food, regular meals and calm keep it balanced.',
+  k: 'steady and strong. Light meals and daily activity keep it balanced.',
 };
-const EXAM_NAMES = { nadi: 'Nadi (pulse)', jihva: 'Jihva (tongue)', mala: 'Mala (stool)', mutra: 'Mutra (urine)', shabda: 'Shabda (voice)',
-  sparsha: 'Sparsha (touch)', drik: 'Drik (eyes)', akriti: 'Akriti (build)', sara: 'Sara' };
+const MIZAJ_TEXT = {
+  hm: 'warm and moist. Moderation in food and regular exercise keep it balanced.',
+  hd: 'warm and dry. Cooling, moist food and calm keep it balanced.',
+  cm: 'cool and moist. Warm, light food and activity keep it balanced.',
+  cd: 'cool and dry. Warm, moist food and good rest keep it balanced.',
+};
 
-/** The patient's Ayurveda profile: latest Prakriti and core assessment, and what their doctor examined. */
+/** One-line AYUSH summary of a visit, in that visit's system. */
+const ayushLine = (ay) => [
+  ay.prakriti && `${ay.constitution_name ?? 'Prakriti'} ${ay.prakriti.label}`,
+  ay.mizaj && `Mizaj ${ay.mizaj.label}`,
+  ay.agni, ay.koshtha,
+].filter(Boolean).join(' · ') || 'Assessed';
+
+/** The patient's AYUSH profile: latest constitution / Mizaj and core assessment, and what their doctors examined. */
 function viewAyurveda() {
   const withAy = visits.filter((v) => v.ayush);
-  if (!withAy.length) return empty('Your Ayurveda profile appears here after your first check-in.');
+  if (!withAy.length) return empty('Your AYUSH profile appears here after your first check-in.');
   const latest = withAy[0].ayush;
-  const prak = withAy.find((v) => v.ayush.prakriti)?.ayush.prakriti;
+  const prakAy = withAy.find((v) => v.ayush.prakriti)?.ayush;
+  const prak = prakAy?.prakriti;
+  const sys = SYSTEMS[(prakAy ?? latest).system] ?? SYSTEMS.ayurvedic;
+  const names = prak?.humours ?? sys.humours ?? ['Vata', 'Pitta', 'Kapha'];
+  const mizaj = withAy.find((v) => v.ayush.mizaj)?.ayush.mizaj;
   const colors = { v: '#6d8fd6', p: '#e0833b', k: '#4f9d6b' };
-  const rows = [['Digestion (Agni)', latest.agni], ['Bowels (Koshtha)', latest.koshtha], ['Sleep (Nidra)', latest.nidra],
-    ['Urine (Mutra)', latest.mutra], ['Current imbalance (Vikriti)', latest.vikriti && `${latest.vikriti.label}`]].filter(([, v]) => v);
+  const rows = [['Digestion', latest.agni], ['Bowels', latest.koshtha], ['Sleep', latest.nidra],
+    ['Urine', latest.mutra], ['Current imbalance', latest.vikriti && `${latest.vikriti.label}`],
+    ...(latest.homoeopathy ?? []), ...(latest.lifestyle ?? [])].filter(([, v]) => v);
   const exams = withAy.filter((v) => v.ayush.exam && Object.keys(v.ayush.exam).length);
+  const examText = (ay) => {
+    const def = EXAMS[ay.exam_system ?? ay.system] ?? EXAMS.ayurvedic;
+    return Object.entries(def.fields).filter(([k]) => ay.exam[k]).map(([k, [n, m]]) => `${n}${n === m ? '' : ` (${m.toLowerCase()})`}: ${ay.exam[k]}`).join(' · ');
+  };
   return h('div', { class: 'case-grid', style: 'margin-top:0' },
-    h('div', { class: 'card panel' }, h('h3', {}, '🌿 My body type (Prakriti)'),
+    h('div', { class: 'card panel' }, h('h3', {}, `${sys.icon} My body type${prak ? ` (${sys.constitution})` : ''}`),
       prak ? h('div', { class: 'stack', style: 'gap:10px' },
         h('b', { style: 'font-size:22px' }, prak.label),
-        h('div', { class: 'bars' }, ['v', 'p', 'k'].map((d) => h('div', { class: 'bar' }, h('span', {}, { v: 'Vata', p: 'Pitta', k: 'Kapha' }[d]),
+        h('div', { class: 'bars' }, ['v', 'p', 'k'].map((d, i) => h('div', { class: 'bar' }, h('span', {}, names[i]),
           h('div', { class: 'track' }, h('div', { class: 'fill', style: `width:${prak.pct[d]}%;background:${colors[d]}` })), h('span', {}, `${prak.pct[d]}%`)))),
-        h('div', { class: 'stack', style: 'gap:4px' }, prak.label.split('-').map((d) => h('p', { class: 'small' }, h('b', {}, `${d}: `), DOSHA_TEXT[d])))) :
-        h('p', { class: 'muted small' }, 'Choose "Ayurveda" at your next check-in to find out your Prakriti.')),
-    h('div', { class: 'card panel' }, h('h3', {}, `Latest check-in · ${fmtDate(withAy[0].created_at)}`),
+        h('div', { class: 'stack', style: 'gap:4px' }, (prak.dominant ?? []).map((d) => h('p', { class: 'small' }, h('b', {}, `${names['vpk'.indexOf(d)]}: `), DOSHA_TEXT[d])))) :
+        !mizaj && h('p', { class: 'muted small' }, 'Choose Ayurveda, Siddha, Unani or Sowa-Rigpa at your next check-in to find out your body type.'),
+      mizaj && h('div', { class: 'stack', style: `gap:6px;${prak ? 'margin-top:14px' : ''}` },
+        h('p', { class: 'eyebrow' }, '🌙 Temperament (Mizaj, Unani)'),
+        h('b', { style: 'font-size:20px' }, mizaj.label), h('p', { class: 'small' }, `${mizaj.english}: ${MIZAJ_TEXT[mizaj.code] ?? ''}`))),
+    h('div', { class: 'card panel' }, h('h3', {}, `Latest check-in · ${systemName(latest.system)} · ${fmtDate(withAy[0].created_at)}`),
       rows.length ? h('dl', { class: 'ayur-list' }, rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])) : h('p', { class: 'muted small' }, '—')),
-    h('div', { class: 'card panel wide' }, h('h3', {}, '🩺 Examinations by your Ayurveda doctor'),
+    h('div', { class: 'card panel wide' }, h('h3', {}, '🩺 Examinations by your AYUSH doctor'),
       exams.length ? h('div', { class: 'stack' }, exams.map((v) => h('div', {},
-        h('b', { class: 'small' }, `${fmtDate(v.created_at)}${v.ayush.exam_by ? ` · ${v.ayush.exam_by}` : ''}`),
-        h('p', { class: 'small' }, Object.entries(EXAM_NAMES).filter(([k]) => v.ayush.exam[k]).map(([k, n]) => `${n}: ${v.ayush.exam[k]}`).join(' · '))))) :
+        h('b', { class: 'small' }, `${fmtDate(v.created_at)} · ${systemName(v.ayush.exam_system ?? v.ayush.system)}${v.ayush.exam_by ? ` · ${v.ayush.exam_by}` : ''}`),
+        h('p', { class: 'small' }, examText(v.ayush))))) :
         h('p', { class: 'muted small' }, 'No examination recorded yet.')),
     h('p', { class: 'small muted wide', style: 'grid-column:1/-1' }, 'This is a summary of what you told us and what your doctor recorded. Follow your doctor’s advice for diet and treatment.'));
 }
@@ -250,14 +275,13 @@ function viewVisits() {
     return h('div', { class: 'card card-pad stack', style: 'gap:8px' },
       h('div', { class: 'row' },
         h('b', {}, `${fmtDate(v.created_at)} · Token ${tokenLabel(v.token_no)}`),
-        h('span', { class: 'chip' }, SYSTEM_LABEL[v.medical_system]), h('span', { class: 'chip' }, STATUS_LABEL[v.status]),
+        h('span', { class: 'chip' }, SYSTEM_LABEL[systemOf(v)]), h('span', { class: 'chip' }, STATUS_LABEL[v.status]),
         v.status === 'completed' && h('button', {
           class: 'btn btn-sm', style: 'margin-left:auto',
           onclick: () => downloadJson(buildFhirBundle(patient, v), `my-visit-${v.created_at.slice(0, 10)}-fhir.json`),
         }, '⬇ Download (FHIR)')),
       h('p', {}, h('b', {}, 'What you told us: '), s.chief_complaint ?? v.transcript_english ?? '—'),
-      v.ayush && h('p', { class: 'small' }, h('b', {}, '🌿 Ayurveda: '),
-        [v.ayush.prakriti && `Prakriti ${v.ayush.prakriti.label}`, v.ayush.agni, v.ayush.koshtha].filter(Boolean).join(' · ') || 'Assessed'),
+      v.ayush && h('p', { class: 'small' }, h('b', {}, '🌿 AYUSH: '), ayushLine(v.ayush)),
       s.patient_recap && h('p', { class: 'small muted', style: 'white-space:pre-line' }, s.patient_recap),
       v.final_diagnosis && h('p', {}, h('b', {}, 'Doctor’s diagnosis: '), v.final_diagnosis),
       v.signed_off_by && h('p', { class: 'small muted' }, `Seen by ${v.signed_off_by} on ${fmtDate(v.signed_off_at)}`));

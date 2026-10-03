@@ -2,9 +2,15 @@
 // Ayurvedic Dashavidha scoring. The AI never decides what to ask, so it cannot hallucinate
 // a question; it only transcribes, translates and summarises.
 //
-// AYUSH is part of every visit: all patients answer a short Ayurvedic core (Nidana, Agni, Koshtha / Mala,
-// Mutra, Nidra, Ahara-Vihara), which doubles as the personal history. Ayurveda and integrated visits add the
-// full Dashavidha Pariksha (Prakriti, Vikriti, Samhanana, Pramana, Satmya, Sattva, Ahara / Vyayama Shakti).
+// AYUSH is part of every visit: all patients answer a short core (causes, digestion, bowels, urine, sleep, diet
+// and routine), which doubles as the personal history. Each AYUSH system then adds its own case-taking:
+//   Ayurveda          Dashavidha Pariksha (Prakriti, Vikriti, Samhanana, Pramana, Satmya, Sattva, Ahara / Vyayama Shakti)
+//   Siddha, Sowa-Rigpa  constitution by the three humours (Vatham-Pitham-Kabam / rLung-mKhris-pa-Bad-kan) + imbalance
+//   Unani             Mizaj (temperament) on the hot-cold / moist-dry axes
+//   Homoeopathy       generals, mind and modalities for repertorisation
+//   Yoga & Naturopathy  activity, stress, breathing, water, natural diet, screen time, yoga practice
+
+import { SYSTEMS, MIZAJ } from './ayush.js';
 
 export const SYMPTOMS = [
   { key: 'fever', label: 'Fever', icon: '🌡️' },
@@ -29,6 +35,10 @@ export const SYMPTOM_KEYS = SYMPTOMS.map((s) => s.key);
 const YES_NO = [['yes', 'Yes'], ['no', 'No']];
 const has = (s, k) => s.symptomKeys.has(k);
 const isAyur = (s) => s.system === 'ayurvedic' || s.system === 'integrative';
+const isTridosha = (s) => ['ayurvedic', 'integrative', 'siddha', 'sowa_rigpa'].includes(s.system);
+const isUnani = (s) => s.system === 'unani';
+const isHomoeo = (s) => s.system === 'homoeopathy';
+const isYoga = (s) => s.system === 'yoga_naturopathy';
 const always = () => true;
 const PAIN_KEYS = ['chest_pain', 'headache', 'abdominal_pain', 'joint_pain'];
 const hasPain = (s) => PAIN_KEYS.some((k) => has(s, k));
@@ -48,7 +58,7 @@ export const SECTIONS = {
   drug: 'Drug & allergy history',
   family: 'Family history',
   personal: 'Personal history',
-  ayurveda: 'Ayurveda assessment (Dashavidha · Ahara-Vihara)',
+  ayurveda: 'AYUSH assessment',
 };
 
 export const QUESTIONS = [
@@ -142,19 +152,19 @@ export const QUESTIONS = [
     options: [['food', 'Change in food / outside food'], ['weather', 'Change in weather'], ['stress', 'Stress or worry'],
       ['late_nights', 'Late nights / poor sleep'], ['overwork', 'Overwork / heavy exertion'], ['travel', 'Travel'],
       ['suppression', 'Holding urine / stool / sneezes'], ['injury', 'Injury'], ['unknown', 'I don’t know']] },
-  { id: 'ay_frame', when: isAyur, dasha: 'prakriti', type: 'single', text: 'How is your natural body frame?',
+  { id: 'ay_frame', when: isTridosha, dasha: 'prakriti', type: 'single', text: 'How is your natural body frame?',
     options: [['v', 'Thin and light, hard to gain weight'], ['p', 'Medium and muscular'], ['k', 'Broad and heavy, gain weight easily']] },
-  { id: 'ay_skin', when: isAyur, dasha: 'prakriti', type: 'single', text: 'How is your skin usually?',
+  { id: 'ay_skin', when: isTridosha, dasha: 'prakriti', type: 'single', text: 'How is your skin usually?',
     options: [['v', 'Dry, rough, feels cold'], ['p', 'Warm, soft, gets rashes or acne'], ['k', 'Thick, smooth and oily']] },
-  { id: 'ay_hunger', when: isAyur, dasha: 'prakriti', type: 'single', text: 'How is your hunger usually?',
+  { id: 'ay_hunger', when: isTridosha, dasha: 'prakriti', type: 'single', text: 'How is your hunger usually?',
     options: [['v', 'Irregular — sometimes hungry, sometimes not'], ['p', 'Strong — irritable if a meal is missed'], ['k', 'Steady but low — can skip meals easily']] },
-  { id: 'ay_sleep', when: isAyur, dasha: 'prakriti', type: 'single', text: 'How do you usually sleep?',
+  { id: 'ay_sleep', when: isTridosha, dasha: 'prakriti', type: 'single', text: 'How do you usually sleep?',
     options: [['v', 'Light, easily disturbed'], ['p', 'Moderate and sound'], ['k', 'Deep and long, hard to wake']] },
-  { id: 'ay_mind', when: isAyur, dasha: 'prakriti', type: 'single', text: 'Under stress you usually become…',
+  { id: 'ay_mind', when: isTridosha, dasha: 'prakriti', type: 'single', text: 'Under stress you usually become…',
     options: [['v', 'Anxious or worried'], ['p', 'Irritable or angry'], ['k', 'Calm, quiet or slow']] },
-  { id: 'ay_climate', when: isAyur, dasha: 'prakriti', type: 'single', text: 'Which weather troubles you the most?',
+  { id: 'ay_climate', when: isTridosha, dasha: 'prakriti', type: 'single', text: 'Which weather troubles you the most?',
     options: [['v', 'Cold and windy'], ['p', 'Hot and sunny'], ['k', 'Cold and damp']] },
-  { id: 'ay_vikriti', when: isAyur, dasha: 'vikriti', type: 'multi', exclusive: 'none', text: 'Which of these are troubling you these days?',
+  { id: 'ay_vikriti', when: isTridosha, dasha: 'vikriti', type: 'multi', exclusive: 'none', text: 'Which of these are troubling you these days?',
     options: [['v_gas', 'Gas, bloating or constipation'], ['v_joint', 'Joint pain or cracking'], ['v_dry', 'Dryness or restlessness'],
       ['p_acid', 'Acidity or burning'], ['p_loose', 'Loose stools'], ['p_heat', 'Feeling hot, rashes'],
       ['k_heavy', 'Heaviness or lethargy'], ['k_mucus', 'Congestion or mucus'], ['k_slow', 'Slow digestion after meals'], ['none', 'None']] },
@@ -192,16 +202,73 @@ export const QUESTIONS = [
     options: [['regular', 'Regular, daily'], ['constipated', 'Hard / constipated'], ['loose', 'Loose / frequent'], ['variable', 'Irregular']] },
   { id: 'ay_mutra', when: always, core: true, dasha: 'mutra', type: 'single', text: 'How is your urine?',
     options: [['normal', 'Normal'], ['frequent', 'Very frequent'], ['scanty', 'Less and dark yellow'], ['burning', 'Burning while passing']] },
+
+  // ---- Unani: Mizaj. Option codes: h/c = hot/cold, m/d = moist/dry -------------------------------------
+  { id: 'un_body', when: isUnani, dasha: 'mizaj', type: 'single', text: 'How does your body usually feel?',
+    options: [['hm', 'Warm and soft'], ['hd', 'Warm and dry'], ['cm', 'Cool, soft and heavy'], ['cd', 'Cool, dry and thin']] },
+  { id: 'un_skin', when: isUnani, dasha: 'mizaj', type: 'single', text: 'How is your skin?',
+    options: [['hm', 'Smooth, reddish and warm'], ['hd', 'Dry, yellowish and warm'], ['cm', 'Soft, pale and moist'], ['cd', 'Dry, rough and darker']] },
+  { id: 'un_build', when: isUnani, dasha: 'mizaj', type: 'single', text: 'How is your body build?',
+    options: [['hm', 'Well built and muscular'], ['hd', 'Lean and firm'], ['cm', 'Heavy and soft'], ['cd', 'Thin and bony']] },
+  { id: 'un_temper', when: isUnani, dasha: 'mizaj', type: 'single', text: 'What is your nature usually like?',
+    options: [['hm', 'Cheerful and sociable'], ['hd', 'Quick and sharp, angry easily'], ['cm', 'Calm, slow and patient'], ['cd', 'Thoughtful, serious, worry a lot']] },
+  { id: 'un_sleep', when: isUnani, dasha: 'mizaj', type: 'single', text: 'How do you usually sleep?',
+    options: [['hm', 'Moderate and sound'], ['hd', 'Light and short'], ['cm', 'Deep and long'], ['cd', 'Disturbed, difficulty sleeping']] },
+  { id: 'un_season', when: isUnani, dasha: 'mizaj', type: 'single', text: 'Which season troubles you the most?',
+    options: [['hm', 'Spring'], ['hd', 'Summer'], ['cm', 'Winter and rainy season'], ['cd', 'Autumn and dry cold']] },
+
+  // ---- Homoeopathy: generals, mind, modalities ----------------------------------------------------------
+  { id: 'hm_thermal', when: isHomoeo, dasha: 'generals', type: 'single', text: 'Do you generally feel cold or hot compared with others?',
+    options: [['chilly', 'I feel cold easily, like warm clothes and covers'], ['hot', 'I feel hot easily, like a fan or cool air'], ['ambi', 'Neither, or it keeps changing']] },
+  { id: 'hm_thirst', when: isHomoeo, dasha: 'generals', type: 'single', text: 'How is your thirst?',
+    options: [['thirstless', 'Hardly thirsty'], ['sips', 'Small sips, often'], ['large', 'Large amounts of water at a time'], ['normal', 'Normal']] },
+  { id: 'hm_cravings', when: isHomoeo, dasha: 'generals', type: 'multi', exclusive: 'none', text: 'Do you strongly crave any of these?',
+    options: [['sweet', 'Sweets'], ['salt', 'Salty food'], ['sour', 'Sour things'], ['spicy', 'Spicy food'], ['fatty', 'Fatty or fried food'],
+      ['cold', 'Cold drinks'], ['warm', 'Warm drinks'], ['none', 'None of these']] },
+  { id: 'hm_aversions', when: isHomoeo, dasha: 'generals', type: 'multi', exclusive: 'none', text: 'Do you dislike any of these?',
+    options: [['milk', 'Milk'], ['fatty', 'Fatty food'], ['sweet', 'Sweets'], ['meat', 'Meat'], ['eggs', 'Eggs'], ['none', 'None of these']] },
+  { id: 'hm_sweat', when: isHomoeo, dasha: 'generals', type: 'single', text: 'How do you sweat?',
+    options: [['profuse', 'A lot'], ['scanty', 'Very little'], ['head', 'Mostly on the head or face'], ['odour', 'With a strong smell'], ['normal', 'Normal']] },
+  { id: 'hm_fears', when: isHomoeo, dasha: 'mind', type: 'multi', exclusive: 'none', text: 'Do you have strong fears of any of these?',
+    options: [['dark', 'Dark'], ['alone', 'Being alone'], ['death', 'Death'], ['crowds', 'Crowds'], ['heights', 'Heights'],
+      ['disease', 'Illness'], ['future', 'The future'], ['none', 'None of these']] },
+  { id: 'hm_temper', when: isHomoeo, dasha: 'mind', type: 'single', text: 'When you are unwell, you are usually…',
+    options: [['irritable', 'Irritable, want to be left alone'], ['weepy', 'Emotional, want company and comfort'],
+      ['anxious', 'Anxious and restless'], ['reserved', 'Quiet, keep it to myself']] },
+  { id: 'hm_worse', when: isHomoeo, dasha: 'modalities', type: 'multi', exclusive: 'none', text: 'Your problem gets worse with…',
+    options: [['cold', 'Cold air or cold food'], ['heat', 'Heat or sun'], ['morning', 'Morning'], ['night', 'Night'], ['motion', 'Movement'],
+      ['rest', 'Rest'], ['damp', 'Damp, rainy weather'], ['touch', 'Touch or pressure'], ['none', 'Nothing specific']] },
+  { id: 'hm_better', when: isHomoeo, dasha: 'modalities', type: 'multi', exclusive: 'none', text: 'Your problem gets better with…',
+    options: [['warmth', 'Warmth'], ['cold', 'Cold applications'], ['rest', 'Rest'], ['motion', 'Gentle movement'], ['pressure', 'Firm pressure'],
+      ['open_air', 'Open air'], ['none', 'Nothing specific']] },
+
+  // ---- Yoga & Naturopathy: lifestyle ------------------------------------------------------------------
+  { id: 'yn_activity', when: isYoga, dasha: 'lifestyle', type: 'single', text: 'How active are you on most days?',
+    options: [['sedentary', 'Mostly sitting'], ['light', 'Light work or short walks'], ['active', 'Active work or exercise every day']] },
+  { id: 'yn_stress', when: isYoga, dasha: 'lifestyle', type: 'single', text: 'How stressed do you feel these days?',
+    options: [['low', 'Relaxed'], ['moderate', 'Somewhat stressed'], ['high', 'Very stressed']] },
+  { id: 'yn_breath', when: isYoga, dasha: 'lifestyle', type: 'single', text: 'How is your breathing when you are resting?',
+    options: [['easy', 'Easy and calm'], ['shallow', 'Shallow or fast'], ['breathless', 'I get breathless easily']] },
+  { id: 'yn_water', when: isYoga, dasha: 'lifestyle', type: 'single', text: 'How much water do you drink in a day?',
+    options: [['lt1', 'Less than 1 litre'], ['1_2', '1 to 2 litres'], ['gt2', 'More than 2 litres']] },
+  { id: 'yn_fresh', when: isYoga, dasha: 'lifestyle', type: 'single', text: 'How much of your food is fresh fruit, vegetables or salad?',
+    options: [['little', 'Very little'], ['some', 'Some of it'], ['most', 'Most of it']] },
+  { id: 'yn_screen', when: isYoga, dasha: 'lifestyle', type: 'single', text: 'How many hours a day do you spend on phone, TV or computer?',
+    options: [['lt2', 'Less than 2 hours'], ['2_5', '2 to 5 hours'], ['gt5', 'More than 5 hours']] },
+  { id: 'yn_yoga', when: isYoga, dasha: 'lifestyle', type: 'single', text: 'Do you practise yoga, pranayama or meditation?',
+    options: [['regular', 'Regularly'], ['sometimes', 'Sometimes'], ['never', 'Never']] },
 ];
 
 export const sectionOf = (q) => q.section ?? (q.dasha ? 'ayurveda' : 'hpi');
 
-/** Patient-friendly names for the Ayurveda chip on each question. */
+/** Patient-friendly names for the AYUSH chip on each question. */
 export const DASHA_LABEL = {
-  nidana: 'Nidana · cause', prakriti: 'Prakriti · body type', vikriti: 'Vikriti · imbalance', samhanana: 'Samhanana · build',
-  pramana: 'Pramana · measurements', satmya: 'Satmya · habits', ahara: 'Ahara · food', vihara: 'Vihara · lifestyle',
-  sattva: 'Sattva · mind', aharashakti: 'Ahara Shakti · digestion', agni: 'Agni · digestive fire',
-  vyayamashakti: 'Vyayama Shakti · stamina', mala: 'Mala · bowels', mutra: 'Mutra · urine', nidra: 'Nidra · sleep',
+  nidana: 'Possible causes', prakriti: 'Body type (constitution)', vikriti: 'Current imbalance', samhanana: 'Samhanana · build',
+  pramana: 'Pramana · measurements', satmya: 'Food habits', ahara: 'Food and meals', vihara: 'Daily routine',
+  sattva: 'Sattva · mind', aharashakti: 'Ahara Shakti · digestion', agni: 'Digestion',
+  vyayamashakti: 'Vyayama Shakti · stamina', mala: 'Bowels', mutra: 'Urine', nidra: 'Sleep',
+  mizaj: 'Mizaj · temperament', generals: 'Your general nature', mind: 'Mind and emotions', modalities: 'What makes it better or worse',
+  lifestyle: 'Lifestyle',
 };
 
 const byId = Object.fromEntries(QUESTIONS.map((q) => [q.id, q]));
@@ -300,21 +367,36 @@ export function ruleTriage(state, englishText = '') {
 const RANK = { red: 0, amber: 1, green: 2 };
 export const worstLevel = (...levels) => levels.filter(Boolean).sort((x, y) => RANK[x] - RANK[y])[0] ?? 'green';
 
-// ---- Ayurveda: deterministic Dashavidha computation ----------------------------------------
+// ---- AYUSH: deterministic computation (Dashavidha, three humours, Mizaj, homoeopathic generals, lifestyle) ----
 const GRADE = { avara: 'Avara (low)', madhyama: 'Madhyama (medium)', pravara: 'Pravara (high)' };
 const DOSHA = { v: 'Vata', p: 'Pitta', k: 'Kapha' };
 
-function doshaMix(scores) {
+/** v/p/k scores -> { pct, label, humours } with the system's own humour names (Vata / Vatham / rLung, ...). */
+function doshaMix(scores, humours = ['Vata', 'Pitta', 'Kapha']) {
   const total = scores.v + scores.p + scores.k;
   if (!total) return null;
+  const name = { v: humours[0], p: humours[1], k: humours[2] };
   const pct = Object.fromEntries(Object.entries(scores).map(([d, n]) => [d, Math.round((n / total) * 100)]));
   const sorted = Object.entries(pct).sort((a, b) => b[1] - a[1]);
-  const label = sorted[0][1] - sorted[1][1] <= 15 ? `${DOSHA[sorted[0][0]]}-${DOSHA[sorted[1][0]]}` : DOSHA[sorted[0][0]];
-  return { pct, label };
+  const label = sorted[0][1] - sorted[1][1] <= 15 ? `${name[sorted[0][0]]}-${name[sorted[1][0]]}` : name[sorted[0][0]];
+  return { pct, label, humours, dominant: sorted[0][1] - sorted[1][1] <= 15 ? [sorted[0][0], sorted[1][0]] : [sorted[0][0]] };
+}
+
+/** Unani Mizaj from hot/cold and moist/dry answers. */
+function mizajOf(a) {
+  const codes = QUESTIONS.filter((q) => q.dasha === 'mizaj').map((q) => a[q.id]).filter((c) => MIZAJ[c]);
+  if (!codes.length) return null;
+  const count = (fn) => codes.filter(fn).length;
+  const hot = Math.round((count((c) => c[0] === 'h') / codes.length) * 100);
+  const moist = Math.round((count((c) => c[1] === 'm') / codes.length) * 100);
+  const code = `${hot >= 50 ? 'h' : 'c'}${moist >= 50 ? 'm' : 'd'}`;
+  return { code, label: MIZAJ[code].name, english: MIZAJ[code].english, hot, moist };
 }
 
 export function computeAyush(state) {
   const a = state.answers;
+  const sys = SYSTEMS[state.system] ?? SYSTEMS.allopathic;
+  const humours = sys.humours ?? ['Vata', 'Pitta', 'Kapha'];
   const prak = { v: 0, p: 0, k: 0 };
   for (const q of QUESTIONS) if (q.dasha === 'prakriti' && DOSHA[a[q.id]]) prak[a[q.id]]++;
   const vik = { v: 0, p: 0, k: 0 };
@@ -324,15 +406,29 @@ export function computeAyush(state) {
   const vaya = state.age == null ? null : state.age < 16 ? 'Bala (childhood)' : state.age <= 70 ? 'Madhya (middle age)' : 'Vriddha (old age)';
   const label = (id) => questionById(id).options.find(([k]) => k === a[id])?.[1];
 
-  const prakriti = doshaMix(prak);
-  const vikriti = doshaMix(vik);
+  const prakriti = doshaMix(prak, humours);
+  const vikriti = doshaMix(vik, humours);
   const NIDRA = { sound: 'Samyak nidra (sound)', less: 'Alpa nidra (reduced)', more: 'Ati nidra (excess)', disturbed: 'Anidra (difficulty sleeping)' };
   const AGNI = { vishama: 'Vishamagni (irregular, Vata)', tikshna: 'Tikshnagni (sharp, Pitta)', manda: 'Mandagni (slow, Kapha)', sama: 'Samagni (balanced)' };
   const KOSHTHA = { constipated: 'Krura (hard, Vata)', loose: 'Mridu (soft, Pitta)', regular: 'Madhya (moderate)', variable: 'Krura–Madhya (irregular)' };
   const list = (id) => (a[id] ?? []).filter((v) => v !== 'none' && v !== 'unknown').map((v) => questionById(id).options.find(([k]) => k === v)?.[1] ?? v);
+  const pick = (ids) => ids.map((id) => {
+    const q = questionById(id);
+    const v = a[id];
+    if (v == null) return null;
+    const text = Array.isArray(v) ? list(id).join(', ') || 'None' : label(id);
+    return [q.text.replace(/[?…]$/, ''), text];
+  }).filter(Boolean);
   return {
+    system: state.system,
+    system_name: sys.name,
+    constitution_name: sys.constitution ?? null,
     prakriti,
     vikriti,
+    mizaj: isUnani(state) ? mizajOf(a) : null,
+    homoeopathy: isHomoeo(state) ? pick(['hm_thermal', 'hm_thirst', 'hm_cravings', 'hm_aversions', 'hm_sweat', 'hm_fears', 'hm_temper', 'hm_worse', 'hm_better']) : null,
+    lifestyle: isYoga(state) ? pick(['yn_activity', 'yn_stress', 'yn_breath', 'yn_water', 'yn_fresh', 'yn_screen', 'yn_yoga']) : null,
+    core: pick(['ay_agni', 'ay_bowel', 'ay_mutra', 'ay_nidra', 'ay_diet', 'ay_meals', 'ay_food_habits', 'ay_night', 'ay_exercise']),
     agni: AGNI[a.ay_agni] ?? null,
     koshtha: KOSHTHA[a.ay_bowel] ?? null,
     mutra: label('ay_mutra') ?? null,

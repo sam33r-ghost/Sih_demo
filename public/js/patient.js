@@ -10,6 +10,7 @@
 import { $, $$, h, db, must, toast, shrinkImage, blobToBase64, tokenLabel, LANGUAGES, isoDateOrNull, initA11y } from './core.js';
 import { FaceScanner, loadFaceModels, toVectorLiteral, MATCH_THRESHOLD } from './face.js';
 import { VoiceRecorder, speak, stopSpeaking, prefetchSpeech } from './audio.js';
+import { SYSTEMS, SYSTEM_ORDER } from './ayush.js';
 import {
   SYMPTOMS, nextQuestion, progress, syncSymptomKeys, questionStrings, sectionOf,
   ruleTriage, worstLevel, computeAyush, answersForDoctor, optionLabel, DASHA_LABEL,
@@ -55,12 +56,17 @@ const UI = {
   consent_abha: 'Link this visit to my ABHA health record',
   required: 'Required', optional: 'Optional', agree: 'I agree, continue', decline: 'I do not agree',
   consent_declined: 'Without permission we cannot record your history. Please visit the registration counter.',
-  system_title: 'Which treatment would you like today?',
-  system_sub: 'Every visit includes a short Ayurveda check of your digestion, sleep and daily routine.',
-  ayurvedic: 'Ayurveda', ayurvedic_desc: 'Full Ayurvedic assessment (Dashavidha Pariksha)',
-  integrative: 'Ayurveda + modern medicine', integrative_desc: 'Integrated care, both together',
+  system_title: 'Which AYUSH treatment would you like today?',
+  system_sub: 'Every visit includes a short AYUSH check of your digestion, sleep and daily routine.',
+  ayurvedic: 'Ayurveda', ayurvedic_desc: 'Dashavidha Pariksha, Prakriti and Agni',
+  unani: 'Unani', unani_desc: 'Mizaj (temperament) and the six essentials of health',
+  siddha: 'Siddha', siddha_desc: 'Udal Thathuvam and Envagai Thervu',
+  homoeopathy: 'Homoeopathy', homoeopathy_desc: 'Your mind, general nature and what makes you better or worse',
+  yoga_naturopathy: 'Yoga & Naturopathy', yoga_naturopathy_desc: 'Lifestyle, stress, breathing and natural diet',
+  sowa_rigpa: 'Sowa-Rigpa', sowa_rigpa_desc: 'Constitution by rLung, mKhris-pa and Bad-kan',
+  integrative: 'AYUSH + modern medicine', integrative_desc: 'Integrated care: Ayurveda with modern medicine',
   allopathic: 'Modern medicine', allopathic_desc: 'Allopathy (MBBS doctor)',
-  auto: 'Not sure', auto_desc: 'Nidan will suggest after hearing you',
+  auto: 'Not sure? Let Nidan suggest after hearing you', auto_desc: '',
   complaint_title: 'What is troubling you today?',
   complaint_sub: 'Speak in your own language. Tell us what you feel, since when, and what makes it better or worse.',
   tab_speak: 'Speak', tab_tap: 'Tap symptoms', tab_type: 'Type',
@@ -79,7 +85,7 @@ const UI = {
   not_understood: 'Sorry, I did not understand. Please try again or tap an answer.',
   no_voice: 'No voice available for this language on this device',
   sec_hpi: 'Your illness', sec_ros: 'Other symptoms', sec_past: 'Past illness', sec_drug: 'Medicines & allergy',
-  sec_family: 'Family', sec_personal: 'Daily life', sec_ayurveda: 'Ayurveda',
+  sec_family: 'Family', sec_personal: 'Daily life', sec_ayurveda: 'AYUSH',
   followup_loading: 'Checking if your doctor needs to know anything else…',
   followup_chip: 'Extra question from Nidan',
   docs_title: 'Any old prescriptions, reports or discharge papers?',
@@ -107,8 +113,13 @@ const UI = {
   close: 'Close', idle_title: 'Are you still there?',
   idle_body: 'For your privacy, this screen will restart soon. Tap the button below to continue.', still_here: 'Yes, continue',
   keys_hint: 'Tip: press the number keys to choose, Enter to continue.',
-  ayur_snapshot: 'Your Ayurveda snapshot', ayur_note: 'Your doctor will explain this and guide your diet and routine.',
-  prakriti_title: 'Body type (Prakriti)', agni_title: 'Digestion (Agni)', nidra_title: 'Sleep (Nidra)', koshtha_title: 'Bowels (Koshtha)',
+  ayur_snapshot: 'Your AYUSH health snapshot', ayur_note: 'Your doctor will explain this and guide your diet and routine.',
+  prakriti_title: 'Body type', agni_title: 'Digestion', nidra_title: 'Sleep', koshtha_title: 'Bowels',
+  mizaj_title: 'Temperament (Mizaj)', thermal_title: 'Hot or cold nature', lifestyle_title: 'Activity and stress',
+  mizaj_hm: 'Damvi: warm and moist. Moderation in food and regular exercise keep it balanced.',
+  mizaj_hd: 'Safravi: warm and dry. Cooling, moist food and calm keep it balanced.',
+  mizaj_cm: 'Balghami: cool and moist. Warm, light food and activity keep it balanced.',
+  mizaj_cd: 'Saudavi: cool and dry. Warm, moist food and good rest keep it balanced.',
   dosha_v: 'Vata: light and quick. Warm food, fixed routine and enough rest keep it balanced.',
   dosha_p: 'Pitta: warm and sharp. Cooling food, regular meals and calm keep it balanced.',
   dosha_k: 'Kapha: steady and strong. Light meals and daily activity keep it balanced.',
@@ -439,12 +450,14 @@ function screenConsent() {
 
 // ---- 3. System + complaint ---------------------------------------------------------------------
 function screenSystem() {
-  const keys = [['ayurvedic', '🌿'], ['integrative', '🤝'], ['allopathic', '🩺'], ['auto', '🤔']];
-  const opt = ([key, ico], i) => h('button', { class: 'choice option-system', onclick: () => { st.system = key; screenComplaint(); } },
-    h('span', { class: 'opt-no' }, i + 1), h('span', { class: 'emoji' }, ico),
+  const opt = (key, i) => h('button', { class: `choice option-system ${key === 'allopathic' ? 'option-modern' : ''}`, onclick: () => { st.system = key; screenComplaint(); } },
+    h('span', { class: 'opt-no' }, i + 1), h('span', { class: 'emoji' }, SYSTEMS[key].icon),
     h('span', { class: 'opt-text' }, h('b', {}, t(key)), h('small', {}, t(`${key}_desc`))));
-  show(2, ...title(t('system_title'), t('system_sub')), h('div', { class: 'option-list' }, keys.map(opt)));
-  guide(`${t('system_title')} ${t('system_sub')} ${keys.map(([k], i) => `${i + 1}: ${t(k)}`).join('. ')}.`);
+  show(2, ...title(t('system_title'), t('system_sub')),
+    h('div', { class: 'option-list system-grid' }, SYSTEM_ORDER.map(opt)),
+    h('div', { class: 'q-nav' }, backBtn(screenConsent),
+      h('button', { class: 'btn', onclick: () => { st.system = 'auto'; screenComplaint(); } }, `🤔 ${t('auto')}`)));
+  guide(`${t('system_title')} ${t('system_sub')} ${SYSTEM_ORDER.map((k, i) => `${i + 1}: ${t(k)}`).join('. ')}. ${t('auto')}.`);
 }
 
 function screenComplaint(tab = 'speak') {
@@ -550,21 +563,29 @@ async function upsertIntake(extra = {}) {
   const c = st.complaint;
   const row = {
     patient_id: st.patient.id,
-    medical_system: st.system,
+    medical_system: st.dbSystemFallback && !['allopathic', 'ayurvedic', 'integrative'].includes(st.system) ? 'integrative' : st.system,
     language: st.lang,
     input_mode: st.inputMode,
     transcript_original: c?.transcript_original ?? null,
     transcript_english: c?.transcript_english ?? null,
     symptoms: c?.symptoms ?? [],
-    answers: st.engine?.answers ?? {},
+    answers: { ...(st.engine?.answers ?? {}), _system: st.system },
     triage_level: st.triage.level,
     red_flags: st.triage.flags,
     consent: st.consent,
     ...extra,
   };
   const sb = await db();
-  if (!st.intake) st.intake = must(await sb.from('intakes').insert(row).select('id, token_no').single());
-  else must(await sb.from('intakes').update(row).eq('id', st.intake.id));
+  const save = () => (st.intake ? sb.from('intakes').update(row).eq('id', st.intake.id) : sb.from('intakes').insert(row).select('id, token_no').single());
+  let res = await save();
+  if (res.error?.code === '23514' && /medical_system/.test(res.error.message)) {
+    // Database created before all AYUSH systems were allowed: store "integrative"; answers._system keeps the real one.
+    st.dbSystemFallback = true;
+    row.medical_system = 'integrative';
+    res = await save();
+  }
+  const saved = must(res);
+  if (!st.intake) st.intake = saved;
 }
 const syncInBackground = () => { syncChain = syncChain.then(() => upsertIntake()).catch((e) => console.warn('intake sync failed', e)); };
 
@@ -576,7 +597,7 @@ function urgentBanner() {
 function screenReview() {
   const c = st.complaint;
   const sysSel = h('select', { class: 'input', style: 'width:auto;padding:6px 10px;font-size:14px' },
-    ['ayurvedic', 'integrative', 'allopathic'].map((k) => h('option', { value: k, selected: k === st.system }, t(k))));
+    SYSTEM_ORDER.map((k) => h('option', { value: k, selected: k === st.system }, t(k))));
   sysSel.onchange = () => { st.system = st.engine.system = sysSel.value; st.systemSuggested = false; };
   show(2, urgentBanner(), ...title(t('review_title')),
     h('div', { class: 'echo stack', style: 'margin-top:18px' },
@@ -917,12 +938,20 @@ async function buildSummary() {
   }
 }
 
-/** Patient-facing Ayurveda snapshot: Prakriti (when assessed), Agni, Koshtha and Nidra in their own language. */
+/** Patient-facing AYUSH snapshot in the visit's own system: constitution / Mizaj / generals, then digestion and sleep. */
 function ayurSnapshot(ay, answers) {
   if (!ay) return null;
   const opt = (id) => answers?.[id] && qt(`q.${id}.${answers[id]}`);
+  const sys = SYSTEMS[ay.system] ?? SYSTEMS.ayurvedic;
+  const humourText = (code) => {
+    const base = t(`dosha_${code}`);
+    return sys.humours ? base.replace(/^\w+(?=:)/, sys.humours['vpk'.indexOf(code)]) : base;
+  };
   const rows = [
-    ay.prakriti && [t('prakriti_title'), ay.prakriti.label, ay.prakriti.label.split('-').map((d) => t(`dosha_${d[0].toLowerCase()}`)).join(' ')],
+    ay.prakriti && [`${t('prakriti_title')} (${sys.constitution})`, ay.prakriti.label, (ay.prakriti.dominant ?? []).map(humourText).join(' ')],
+    ay.mizaj && [t('mizaj_title'), `${ay.mizaj.label}`, t(`mizaj_${ay.mizaj.code}`)],
+    opt('hm_thermal') && [t('thermal_title'), opt('hm_thermal')],
+    opt('yn_activity') && [t('lifestyle_title'), [opt('yn_activity'), opt('yn_stress')].filter(Boolean).join(' · ')],
     opt('ay_agni') && [t('agni_title'), opt('ay_agni')],
     opt('ay_bowel') && [t('koshtha_title'), opt('ay_bowel')],
     opt('ay_nidra') && [t('nidra_title'), opt('ay_nidra')],

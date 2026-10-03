@@ -1,15 +1,16 @@
 // Doctor OPD console: live triage-ordered queue, standard-format case sheet the physician can accept / amend /
-// reject, English-Hindi toggle, drug-interaction alerts, chronological medical timeline, Ayurveda panel for every
+// reject, English-Hindi toggle, drug-interaction alerts, chronological medical timeline, AYUSH panel (all six systems) for every
 // visit (patient-reported Dashavidha + physician Ashtavidha / Trividha Pariksha and Samprapti), ask-the-case chat,
 // sign-off -> FHIR bundle pushed to the HIS outbox.
 import { $, $$, h, db, must, toast, timeAgo, tokenLabel, langName, isoDateOrNull } from './core.js';
 import { answersForDoctor, SECTIONS } from './questions.js';
 import { generateSummary, askAboutCase, buildCaseContext, translateSummary } from './ai.js';
 import { buildFhirBundle, downloadJson } from './fhir.js';
+import { SYSTEMS, EXAMS, HAS_SAMPRAPTI, SYSTEM_ORDER, systemOf, systemName } from './ayush.js';
 
 const SELECT = '*, patient:patients(id, full_name, age, gender, phone, abha_id, preferred_language, auth_method)';
 const AUTH_LABEL = { abha: 'ABHA', aadhaar_face: 'Aadhaar face', face_id: 'Face ID', card_scan: 'Card scan', password: 'Password', demo: 'Demo login' };
-const SYSTEM_LABEL = { allopathic: 'Modern medicine', ayurvedic: 'Ayurveda', integrative: 'Ayurveda + modern' };
+const SYSTEM_LABEL = new Proxy({}, { get: (_, k) => systemName(k) });
 const STATUS_LABEL = { in_progress: 'Checking in…', waiting: 'Waiting', in_consultation: 'In consultation', completed: 'Completed' };
 const REVIEW_LABEL = { draft: 'AI draft — not reviewed', accepted: 'Accepted by doctor', amended: 'Amended by doctor', rejected: 'Rejected by doctor' };
 
@@ -132,7 +133,7 @@ function renderQueue(freshId = null) {
   },
     h('div', { class: 'top' }, h('span', { class: 'tok' }, tokenLabel(r.token_no)), h('span', { class: 'name' }, r.patient?.full_name ?? 'Unknown'), tri(r.triage_level)),
     h('div', { class: 'line' }, r.summary?.one_liner ?? r.summary?.chief_complaint ?? r.transcript_english ?? '—'),
-    h('div', { class: 'meta' }, h('span', {}, STATUS_LABEL[r.status]), h('span', {}, SYSTEM_LABEL[r.medical_system]),
+    h('div', { class: 'meta' }, h('span', {}, STATUS_LABEL[r.status]), h('span', {}, SYSTEM_LABEL[systemOf(r)]),
       r.summary?.medication_alerts?.length > 0 && h('span', { style: 'color:var(--amber)' }, '💊⚠'), h('span', {}, `⏱ ${timeAgo(r.created_at)}`)),
   )) : [h('p', { class: 'muted center small', style: 'padding:30px 10px' }, tab === 'active' ? 'No patients waiting. Open the patient check-in on another device to add one.' : 'No completed consultations today.')]));
 }
@@ -151,8 +152,9 @@ const aiPanel = (titleText, ...children) => h('div', { class: 'card panel' }, h(
 function doshaBars(mix) {
   if (!mix) return h('p', { class: 'muted small' }, 'Not assessed');
   const colors = { v: '#6d8fd6', p: '#e0833b', k: '#4f9d6b' };
+  const names = mix.humours ?? ['Vata', 'Pitta', 'Kapha'];
   return h('div', { class: 'bars' }, h('b', { class: 'small' }, mix.label),
-    ...['v', 'p', 'k'].map((d) => h('div', { class: 'bar' }, h('span', {}, { v: 'Vata', p: 'Pitta', k: 'Kapha' }[d]),
+    ...['v', 'p', 'k'].map((d, i) => h('div', { class: 'bar' }, h('span', {}, names[i]),
       h('div', { class: 'track' }, h('div', { class: 'fill', style: `width:${mix.pct[d]}%;background:${colors[d]}` })), h('span', {}, `${mix.pct[d]}%`))));
 }
 
@@ -170,7 +172,7 @@ const CASE_SHEET = [
   ['personal', 'Personal history', ['personal_history']],
   ['ros', 'Review of systems', ['ros_positives', 'ros_negatives']],
   ['inv', 'Prior investigations', ['prior_investigations']],
-  ['ayu', 'Ayurvedic assessment', []],
+  ['ayu', 'AYUSH assessment', []],
 ];
 const FIELD_LABEL = {
   past_history: 'Medical', past_surgical: 'Surgical / admissions', current_medications: 'Medications', allergies: 'Allergies',
@@ -234,20 +236,27 @@ function caseSheet(r, s, docMeds, docLabs) {
       h('div', { class: 'sheet-body' }, fields.map(fieldView), extras[key] || null)))));
 }
 
-/** Case-sheet section 9: Prakriti / Vikriti, Agni-Koshtha, physician examination and Samprapti in one place. */
+/** Case-sheet section 9: the visit's AYUSH assessment, physician examination and pathogenesis in one place. */
 function ayurSheet(r, s) {
   const ay = r.ayush ?? {};
   const ex = ay.exam ?? {};
-  const examLine = Object.entries(ASHTAVIDHA).map(([k, [name]]) => ex[k] && `${name}: ${ex[k]}`).filter(Boolean).join(' · ');
+  const examDef = EXAMS[ay.exam_system ?? systemOf(r)] ?? EXAMS.ayurvedic;
+  const examLine = Object.entries(examDef.fields).map(([k, [name, meaning]]) => ex[k] && `${name}${name === meaning ? '' : ` (${meaning})`}: ${ex[k]}`).filter(Boolean).join(' · ');
   const sm = ay.samprapti ?? {};
   const sampLine = [sm.dosha?.length && `Dosha ${sm.dosha.join(', ')}`, sm.dushya?.length && `Dushya ${sm.dushya.join(', ')}`,
     sm.srotas?.length && `Srotas ${sm.srotas.join(', ')}`, sm.agni && `Agni ${sm.agni}`, sm.ama && sm.ama].filter(Boolean).join(' · ');
+  const sysName = systemName(systemOf(r));
   const items = [
-    ay.prakriti && ['Prakriti', `${ay.prakriti.label} (V${ay.prakriti.pct.v} P${ay.prakriti.pct.p} K${ay.prakriti.pct.k})`],
-    (s.ayush?.vikriti_assessment || ay.vikriti) && ['Vikriti', s.ayush?.vikriti_assessment || `${ay.vikriti.label} aggravation`],
-    (s.ayush?.agni_koshtha || ay.agni) && ['Agni · Koshtha', s.ayush?.agni_koshtha || [ay.agni, ay.koshtha, ay.nidra].filter(Boolean).join(' · ')],
-    examLine && ['Ashtavidha (physician)', examLine],
-    (sampLine || s.ayush?.samprapti) && ['Samprapti', sampLine || `${s.ayush.samprapti} (AI draft)`],
+    ['System', sysName],
+    ay.prakriti && [ay.constitution_name ?? 'Prakriti', `${ay.prakriti.label} (${ay.prakriti.humours?.[0]?.[0] ?? 'V'}${ay.prakriti.pct.v} ${ay.prakriti.humours?.[1]?.[0] ?? 'P'}${ay.prakriti.pct.p} ${ay.prakriti.humours?.[2]?.[0] ?? 'K'}${ay.prakriti.pct.k})`],
+    ay.mizaj && ['Mizaj', `${ay.mizaj.label} (${ay.mizaj.english})`],
+    ay.homoeopathy?.length && ['Generals & modalities', ay.homoeopathy.map(([k, v]) => `${k}: ${v}`).join(' · ')],
+    ay.lifestyle?.length && ['Lifestyle', ay.lifestyle.map(([k, v]) => `${k}: ${v}`).join(' · ')],
+    (s.ayush?.vikriti_assessment || ay.vikriti) && ['Current imbalance', s.ayush?.vikriti_assessment || `${ay.vikriti.label} aggravation`],
+    s.ayush?.system_assessment && [`${sysName} assessment`, `${s.ayush.system_assessment} (AI draft)`],
+    (s.ayush?.agni_koshtha || ay.agni) && ['Digestion · bowels · sleep', s.ayush?.agni_koshtha || [ay.agni, ay.koshtha, ay.nidra].filter(Boolean).join(' · ')],
+    examLine && [`${examDef.title} (physician)`, examLine],
+    (sampLine || (HAS_SAMPRAPTI.has(ay.system ?? systemOf(r)) && s.ayush?.samprapti)) && ['Samprapti', sampLine || `${s.ayush.samprapti} (AI draft)`],
   ].filter(Boolean);
   if (!items.length) return h('p', { class: 'muted small' }, 'Not assessed');
   return h('div', { class: 'stack', style: 'gap:4px' }, items.map(([k, v]) => h('p', {}, h('b', { class: 'small' }, `${k}: `), v)));
@@ -281,7 +290,7 @@ function timelinePanel(r) {
   const body = h('div', { class: 'muted small' }, 'Loading earlier records…');
   patientHistory(r.patient_id).then(({ records, visits }) => {
     const items = [
-      ...visits.filter((v) => v.id !== r.id).map((v) => ({ date: v.created_at, icon: '🩺', title: `OPD visit · ${SYSTEM_LABEL[v.medical_system] ?? ''}`,
+      ...visits.filter((v) => v.id !== r.id).map((v) => ({ date: v.created_at, icon: '🩺', title: `OPD visit · ${SYSTEM_LABEL[systemOf(v)] ?? ''}`,
         detail: [v.summary?.chief_complaint, v.final_diagnosis && `Dx: ${v.final_diagnosis}`].filter(Boolean).join(' — ') })),
       ...records.filter((d) => d.intake_id !== r.id).map((d) => ({ date: d.doc_date ?? d.created_at, undated: !d.doc_date, icon: d.doc_type === 'lab_report' ? '🧪' : d.doc_type === 'discharge_summary' ? '🏥' : '💊',
         title: d.title ?? d.doc_type, detail: [
@@ -347,7 +356,7 @@ function renderCase() {
     h('div', { class: 'case-head' },
       h('div', {},
         h('div', { class: 'row' }, h('span', { class: 'eyebrow' }, tokenLabel(r.token_no)), tri(r.triage_level),
-          h('span', { class: 'chip' }, SYSTEM_LABEL[r.medical_system]), h('span', { class: 'chip' }, STATUS_LABEL[r.status]),
+          h('span', { class: 'chip' }, SYSTEM_LABEL[systemOf(r)]), h('span', { class: 'chip' }, STATUS_LABEL[r.status]),
           r.his_pushed_at && h('span', { class: 'chip chip-ok' }, `✓ Pushed to HIS ${new Date(r.his_pushed_at).toLocaleTimeString()}`)),
         h('h2', { style: 'margin-top:6px' }, p.full_name ?? 'Unknown patient'),
         h('p', { class: 'muted' }, [p.age != null && `${p.age} y`, p.gender, p.abha_id && `ABHA ${p.abha_id}`, `via ${AUTH_LABEL[p.auth_method] ?? '—'}`,
@@ -377,8 +386,8 @@ function renderCase() {
         h('div', {}, h('b', { class: 'small' }, 'Questions to clarify'), list(s.questions_for_doctor, '—')),
         h('div', {}, h('b', { class: 'small' }, 'Investigations to consider'), list(s.suggested_investigations, '—')))),
 
-      r.ayush ? ayushPanel(r.ayush, s) : h('div', { class: 'card panel wide' }, h('h3', {}, '🌿 Ayurveda', h('span', { class: 'ayush-badge' }, 'AYUSH')),
-        h('p', { class: 'muted small' }, r.status === 'in_progress' ? 'The patient is still answering; the Ayurvedic assessment appears when they finish.' : 'No patient-reported Ayurvedic data for this visit.')),
+      r.ayush ? ayushPanel(r.ayush, s) : h('div', { class: 'card panel wide' }, h('h3', {}, `${SYSTEMS[systemOf(r)]?.icon ?? '🌿'} ${systemName(systemOf(r))}`, h('span', { class: 'ayush-badge' }, 'AYUSH')),
+        h('p', { class: 'muted small' }, r.status === 'in_progress' ? 'The patient is still answering; the AYUSH assessment appears when they finish.' : 'No patient-reported AYUSH data for this visit.')),
       examPanel(r),
 
       h('div', { class: 'card panel wide' }, h('h3', {}, 'Doctor notes'),
@@ -400,106 +409,117 @@ function renderCase() {
   ].filter((n) => n instanceof Node));
 }
 
-// Ashtavidha Pariksha (eightfold examination) + Sara, recorded by the physician. [name, meaning, options]
-const ASHTAVIDHA = {
-  nadi: ['Nadi', 'Pulse', ['Vataja (sarpa gati, snake-like)', 'Pittaja (manduka gati, frog-like)', 'Kaphaja (hamsa gati, swan-like)',
-    'Vata-Pittaja', 'Pitta-Kaphaja', 'Vata-Kaphaja', 'Sannipatika']],
-  mutra: ['Mutra', 'Urine', ['Prakrita (normal)', 'Peeta (yellow)', 'Rakta (reddish)', 'Avila (turbid)', 'Alpa (scanty)', 'Bahu (excess)']],
-  mala: ['Mala', 'Stool', ['Prakrita (normal)', 'Sama (with Ama, sticky / foul)', 'Baddha (hard)', 'Drava (loose)', 'Shushka (dry)']],
-  jihva: ['Jihva', 'Tongue', ['Alipta (clean)', 'Lipta / Sama (coated, Ama)', 'Ruksha, sphutita (dry, cracked: Vata)',
-    'Rakta-peeta (red-yellow: Pitta)', 'Shweta, pichchhila (white, slimy: Kapha)']],
-  shabda: ['Shabda', 'Voice', ['Prakrita (normal)', 'Ruksha, kshama (dry, weak: Vata)', 'Tikshna, spashta (sharp: Pitta)', 'Guru, gambhira (heavy, deep: Kapha)']],
-  sparsha: ['Sparsha', 'Touch / skin', ['Prakrita (normal)', 'Ushna (warm)', 'Sheeta (cold)', 'Ruksha (dry)', 'Snigdha (oily, smooth)', 'Ardra (moist)']],
-  drik: ['Drik', 'Eyes', ['Prakrita (normal)', 'Pandu (pale)', 'Peeta (yellowish)', 'Rakta (reddish)', 'Ruksha, dhumra (dry, dusky)']],
-  akriti: ['Akriti', 'Build', ['Krisha (lean)', 'Madhyama (medium)', 'Sthula (heavy)']],
-  sara: ['Sara', 'Tissue excellence (Dashavidha)', ['Pravara (excellent)', 'Madhyama (medium)', 'Avara (low)']],
-};
 const SAMPRAPTI = {
   dosha: ['Vata', 'Pitta', 'Kapha'],
   dushya: ['Rasa', 'Rakta', 'Mamsa', 'Meda', 'Asthi', 'Majja', 'Shukra'],
   srotas: ['Pranavaha', 'Udakavaha', 'Annavaha', 'Rasavaha', 'Raktavaha', 'Mamsavaha', 'Medovaha', 'Asthivaha', 'Majjavaha',
     'Shukravaha', 'Mutravaha', 'Purishavaha', 'Swedavaha', 'Artavavaha', 'Manovaha'],
 };
+const examSystem = new Map(); // intake id -> system whose examination form is open
 
-/** Physician-recorded Ashtavidha + Trividha Pariksha and Samprapti Ghataka, saved with the visit. */
+/**
+ * Physician examination in the system of the visit (Ashtavidha, Envagai Thervu, Nabz-Baul-Baraz, homoeopathic case
+ * analysis, Yoga & Naturopathy or Sowa-Rigpa examination), with Samprapti Ghataka for Ayurveda. The doctor can switch
+ * the form to another AYUSH system, e.g. for a modern-medicine visit.
+ */
 function examPanel(r) {
   const ay = r.ayush ?? {};
-  const ex = { ...(ay.exam ?? {}) };
+  const visitSys = systemOf(r) === 'allopathic' ? 'ayurvedic' : systemOf(r);
+  const sys = examSystem.get(r.id) ?? ay.exam_system ?? visitSys;
+  const def = EXAMS[sys] ?? EXAMS.ayurvedic;
+  const ex = sys === ay.exam_system ? { ...(ay.exam ?? {}) } : {};
   const sm = { dosha: [], dushya: [], srotas: [], ...(ay.samprapti ?? {}) };
-  const select = (key, [name, meaning, options]) => {
-    const sel = h('select', { class: 'input', onchange: (e) => { ex[key] = e.target.value || undefined; } },
-      h('option', { value: '' }, '—'), options.map((o) => h('option', { value: o, selected: ex[key] === o }, o)));
-    return h('label', {}, h('span', {}, name, h('span', { class: 'muted', style: 'font-weight:500' }, ` · ${meaning}`)), sel);
-  };
+  const label = (name, meaning, control) => h('label', {}, h('span', {}, name, h('span', { class: 'muted', style: 'font-weight:500' }, ` · ${meaning}`)), control);
+  const field = (key, [name, meaning, options]) => label(name, meaning, options
+    ? h('select', { class: 'input', onchange: (e) => { ex[key] = e.target.value || undefined; } },
+      h('option', { value: '' }, '—'), options.map((o) => h('option', { value: o, selected: ex[key] === o }, o)))
+    : h('input', { class: 'input', value: ex[key] ?? '', oninput: (e) => { ex[key] = e.target.value.trim() || undefined; } }));
   const checks = (key) => h('div', { class: 'check-row' }, SAMPRAPTI[key].map((v) => h('label', {},
     h('input', { type: 'checkbox', checked: sm[key].includes(v), onchange: (e) => {
       sm[key] = e.target.checked ? [...new Set([...sm[key], v])] : sm[key].filter((x) => x !== v);
     } }), v)));
+  const sel = (obj, key, options) => h('select', { class: 'input', onchange: (e) => { obj[key] = e.target.value || undefined; } },
+    h('option', { value: '' }, '—'), options.map((o) => h('option', { value: o, selected: obj[key] === o }, o)));
   const text = (obj, key, placeholder) => h('input', { class: 'input', value: obj[key] ?? '', placeholder, oninput: (e) => { obj[key] = e.target.value.trim() || undefined; } });
-  const agni = h('select', { class: 'input', onchange: (e) => { sm.agni = e.target.value || undefined; } }, h('option', { value: '' }, '—'),
-    ['Samagni', 'Vishamagni', 'Tikshnagni', 'Mandagni'].map((o) => h('option', { value: o, selected: sm.agni === o }, o)));
-  const ama = h('select', { class: 'input', onchange: (e) => { sm.ama = e.target.value || undefined; } }, h('option', { value: '' }, '—'),
-    ['Sama (with Ama)', 'Nirama (without Ama)'].map((o) => h('option', { value: o, selected: sm.ama === o }, o)));
-  const status = h('span', { class: 'small muted' }, ay.exam_at ? `Saved ${new Date(ay.exam_at).toLocaleTimeString()}` : '');
+  const switcher = h('select', { class: 'input', style: 'width:auto;padding:5px 10px;font-size:13px', 'aria-label': 'Examination system',
+    onchange: (e) => { examSystem.set(r.id, e.target.value); renderCase(); } },
+    SYSTEM_ORDER.filter((k) => k !== 'allopathic' && k !== 'integrative').map((k) => h('option', { value: k, selected: k === sys }, `${SYSTEMS[k].icon} ${SYSTEMS[k].name}`)));
+  const status = h('span', { class: 'small muted' }, ay.exam_at ? `Saved ${new Date(ay.exam_at).toLocaleTimeString()} · ${systemName(ay.exam_system)}` : '');
   const save = async (btn) => {
     btn.disabled = true;
     try {
-      await update(r.id, { ayush: { ...ay, exam: ex, samprapti: sm, exam_by: doctorName() || null, exam_at: new Date().toISOString() } });
-      toast('Ayurvedic examination saved. Regenerate the summary to include it.', 'ok', 5000);
+      const next = { ...ay, exam: ex, exam_system: sys, exam_by: doctorName() || null, exam_at: new Date().toISOString() };
+      if (HAS_SAMPRAPTI.has(sys)) next.samprapti = sm;
+      await update(r.id, { ayush: next });
+      examSystem.delete(r.id);
+      toast(`${def.title} saved. Regenerate the summary to include it.`, 'ok', 5000);
       renderCase();
     } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
   };
   return h('div', { class: 'card panel wide' },
-    h('h3', {}, '🩺 Ashtavidha · Trividha Pariksha (physician)', h('span', { class: 'ayush-badge' }, 'AYUSH')),
-    h('div', { class: 'exam-grid' }, Object.entries(ASHTAVIDHA).map(([k, def]) => select(k, def))),
-    h('div', { class: 'exam-grid', style: 'margin-top:12px' },
-      h('label', {}, h('span', {}, 'Darshana', h('span', { class: 'muted', style: 'font-weight:500' }, ' · Inspection')), text(ex, 'darshana', 'e.g. pallor, oedema, gait')),
-      h('label', {}, h('span', {}, 'Sparshana', h('span', { class: 'muted', style: 'font-weight:500' }, ' · Palpation')), text(ex, 'sparshana', 'e.g. tenderness, temperature'))),
-    h('p', { class: 'eyebrow', style: 'margin-top:16px' }, 'Samprapti Ghataka (pathogenesis)'),
-    h('div', { class: 'stack', style: 'gap:8px;margin-top:6px' },
-      h('div', {}, h('b', { class: 'small' }, 'Dosha'), checks('dosha')),
-      h('div', {}, h('b', { class: 'small' }, 'Dushya'), checks('dushya')),
-      h('div', {}, h('b', { class: 'small' }, 'Srotas'), checks('srotas')),
-      h('div', { class: 'exam-grid' }, h('label', {}, 'Agni', agni), h('label', {}, 'Ama', ama),
-        h('label', {}, 'Udbhava / adhishthana', text(sm, 'site', 'e.g. Amashaya → Sandhi')))),
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:10px' },
+      h('h3', { style: 'margin:0' }, `🩺 ${def.title} (physician)`, h('span', { class: 'ayush-badge' }, 'AYUSH')), switcher),
+    h('div', { class: 'exam-grid' }, Object.entries(def.fields).map(([k, d]) => field(k, d))),
+    HAS_SAMPRAPTI.has(sys) && [
+      h('p', { class: 'eyebrow', style: 'margin-top:16px' }, 'Samprapti Ghataka (pathogenesis)'),
+      h('div', { class: 'stack', style: 'gap:8px;margin-top:6px' },
+        h('div', {}, h('b', { class: 'small' }, 'Dosha'), checks('dosha')),
+        h('div', {}, h('b', { class: 'small' }, 'Dushya'), checks('dushya')),
+        h('div', {}, h('b', { class: 'small' }, 'Srotas'), checks('srotas')),
+        h('div', { class: 'exam-grid' }, label('Agni', 'Digestive fire', sel(sm, 'agni', ['Samagni', 'Vishamagni', 'Tikshnagni', 'Mandagni'])),
+          label('Ama', 'Toxins', sel(sm, 'ama', ['Sama (with Ama)', 'Nirama (without Ama)'])),
+          label('Udbhava / adhishthana', 'Origin / site', text(sm, 'site', 'e.g. Amashaya → Sandhi')))),
+    ],
     h('div', { class: 'row', style: 'margin-top:14px' },
       h('button', { class: 'btn btn-primary btn-sm', onclick: (e) => save(e.currentTarget) }, '💾 Save examination'), status));
 }
 
+/** Patient-reported AYUSH assessment in the visit's own system. */
 function ayushPanel(ay, s) {
-  const extra = [
-    ay.agni && ['Agni', 'Digestive fire', ay.agni],
-    ay.koshtha && ['Koshtha', 'Bowel nature', ay.koshtha],
-    ay.mala && ['Mala', 'Bowel habit', ay.mala],
-    ay.mutra && ['Mutra', 'Urine', ay.mutra],
-    ay.nidra && ['Nidra', 'Sleep', ay.nidra],
+  const sys = SYSTEMS[ay.system] ?? SYSTEMS.ayurvedic;
+  const table = (rows, head) => rows?.length > 0 && h('div', { class: 'scroll-x', style: 'margin-top:12px' }, h('table', { class: 't' },
+    h('tr', {}, h('th', {}, head), h('th', {}, 'Patient-reported')),
+    rows.map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, h('b', {}, v))))));
+  const ayurDetails = [
+    ay.agni && ['Agni', 'Digestive fire', ay.agni], ay.koshtha && ['Koshtha', 'Bowel nature', ay.koshtha],
+    ay.mala && ['Mala', 'Bowel habit', ay.mala], ay.mutra && ['Mutra', 'Urine', ay.mutra], ay.nidra && ['Nidra', 'Sleep', ay.nidra],
     ay.nidana?.length && ['Nidana', 'Causative factors', ay.nidana.join(', ')],
-    ay.ahara?.length && ['Ahara', 'Diet pattern', ay.ahara.join(', ')],
-    ay.vihara?.length && ['Vihara', 'Lifestyle', ay.vihara.join(', ')],
+    ay.ahara?.length && ['Ahara', 'Diet pattern', ay.ahara.join(', ')], ay.vihara?.length && ['Vihara', 'Lifestyle', ay.vihara.join(', ')],
   ].filter(Boolean);
+  const isAyurveda = ay.full === true;
   return h('div', { class: 'card panel wide' },
-    h('h3', {}, ay.full === false ? '🌿 Ayurvedic core assessment · Ahara-Vihara' : '🌿 Dashavidha Pariksha · Ahara-Vihara',
+    h('h3', {}, `${sys.icon} ${sys.name} · ${isAyurveda ? 'Dashavidha Pariksha · Ahara-Vihara' : sys.constitution ?? 'AYUSH core assessment'}`,
       h('span', { class: 'ayush-badge' }, 'AYUSH')),
-    ay.full === false && h('p', { class: 'small muted', style: 'margin-bottom:8px' },
-      'Modern-medicine visit: Agni, Koshtha, Mala, Mutra, Nidra and Ahara-Vihara were asked; full Dashavidha was not. Record the physician examination below.'),
-    h('div', { class: 'case-grid', style: 'margin-top:0' },
-      h('div', {}, h('p', { class: 'eyebrow' }, 'Prakriti (constitution)'), doshaBars(ay.prakriti),
+    ay.system === 'allopathic' && h('p', { class: 'small muted', style: 'margin-bottom:8px' },
+      'Modern-medicine visit: the AYUSH core (digestion, bowels, urine, sleep, diet, routine) was asked. Record an AYUSH examination below if needed.'),
+    (ay.prakriti || ay.vikriti) && h('div', { class: 'case-grid', style: 'margin-top:0' },
+      h('div', {}, h('p', { class: 'eyebrow' }, `${sys.constitution ?? 'Prakriti'} (constitution)`), doshaBars(ay.prakriti),
         s.ayush?.prakriti_assessment && h('p', { class: 'small', style: 'margin-top:8px' }, s.ayush.prakriti_assessment)),
-      h('div', {}, h('p', { class: 'eyebrow' }, 'Vikriti (current imbalance)'), doshaBars(ay.vikriti),
+      h('div', {}, h('p', { class: 'eyebrow' }, `${sys.imbalance ?? 'Vikriti'} (current imbalance)`), doshaBars(ay.vikriti),
         s.ayush?.vikriti_assessment && h('p', { class: 'small', style: 'margin-top:8px' }, s.ayush.vikriti_assessment))),
-    h('div', { class: 'scroll-x', style: 'margin-top:14px' }, h('table', { class: 't' },
+    ay.mizaj && h('div', { class: 'case-grid', style: 'margin-top:0' },
+      h('div', {}, h('p', { class: 'eyebrow' }, 'Mizaj (temperament)'), h('b', {}, `${ay.mizaj.label}`), h('span', { class: 'muted' }, ` · ${ay.mizaj.english}`),
+        h('div', { class: 'bars', style: 'margin-top:8px' },
+          h('div', { class: 'bar' }, h('span', {}, 'Hot'), h('div', { class: 'track' }, h('div', { class: 'fill', style: `width:${ay.mizaj.hot}%;background:#e0833b` })), h('span', {}, `${ay.mizaj.hot}%`)),
+          h('div', { class: 'bar' }, h('span', {}, 'Moist'), h('div', { class: 'track' }, h('div', { class: 'fill', style: `width:${ay.mizaj.moist}%;background:#6d8fd6` })), h('span', {}, `${ay.mizaj.moist}%`)))),
+      s.ayush?.vikriti_assessment && h('div', {}, h('p', { class: 'eyebrow' }, 'Current imbalance'), h('p', { class: 'small' }, s.ayush.vikriti_assessment))),
+    isAyurveda && h('div', { class: 'scroll-x', style: 'margin-top:14px' }, h('table', { class: 't' },
       h('tr', {}, h('th', {}, '#'), h('th', {}, 'Pariksha'), h('th', {}, 'Patient-reported / computed')),
       ay.dashavidha.map((d, i) => h('tr', {}, h('td', {}, i + 1), h('td', {}, h('b', {}, d.name), h('div', { class: 'small muted' }, d.meaning)),
         h('td', {}, d.exam ? h('span', { class: 'muted' }, '🩺 Requires physician examination') : d.value ?? h('span', { class: 'muted' }, 'Not reported')))),
-      extra.map(([name, meaning, value]) => h('tr', {}, h('td', {}), h('td', {}, h('b', {}, name), h('div', { class: 'small muted' }, meaning)), h('td', {}, value))))),
+      ayurDetails.map(([name, meaning, value]) => h('tr', {}, h('td', {}), h('td', {}, h('b', {}, name), h('div', { class: 'small muted' }, meaning)), h('td', {}, value))))),
+    table(ay.homoeopathy, 'Mind · generals · modalities'),
+    table(ay.lifestyle, 'Lifestyle'),
+    !isAyurveda && table(ay.core, 'AYUSH core'),
+    s.ayush?.system_assessment && h('p', { class: 'small', style: 'margin-top:12px' }, h('b', {}, `${sys.name} assessment `), h('span', { class: 'ai-tag' }, 'AI · verify'), ' ', s.ayush.system_assessment),
     s.ayush?.namaste?.length > 0 && h('div', { style: 'margin-top:14px' },
       h('p', { class: 'eyebrow' }, 'NAMASTE terminology suggestions ', h('span', { class: 'ai-tag' }, 'AI · verify on portal')),
       h('div', { class: 'consider', style: 'margin-top:6px' }, s.ayush.namaste.map((n) => h('div', {},
         h('b', {}, n.term), n.code && h('span', { class: 'chip', style: 'margin-left:6px' }, n.code), h('p', { class: 'small muted' }, n.rationale))))),
-    s.ayush?.agni_koshtha && h('p', { class: 'small', style: 'margin-top:12px' }, h('b', {}, 'Agni · Koshtha: '), s.ayush.agni_koshtha),
-    s.ayush?.samprapti && h('p', { class: 'small', style: 'margin-top:6px' }, h('b', {}, 'Probable Samprapti (AI draft): '), s.ayush.samprapti),
-    s.ayush?.nidana_parivarjana?.length > 0 && h('div', { style: 'margin-top:12px' }, h('p', { class: 'eyebrow' }, 'Nidana parivarjana (causes to avoid)'), list(s.ayush.nidana_parivarjana)),
-    s.ayush?.ayush_suggestions?.length > 0 && h('div', { style: 'margin-top:12px' }, h('p', { class: 'eyebrow' }, 'Pathya / lifestyle to consider'), list(s.ayush.ayush_suggestions)));
+    s.ayush?.agni_koshtha && h('p', { class: 'small', style: 'margin-top:12px' }, h('b', {}, 'Digestion · bowels · sleep: '), s.ayush.agni_koshtha),
+    s.ayush?.samprapti && HAS_SAMPRAPTI.has(ay.system) && h('p', { class: 'small', style: 'margin-top:6px' }, h('b', {}, 'Probable Samprapti (AI draft): '), s.ayush.samprapti),
+    s.ayush?.nidana_parivarjana?.length > 0 && h('div', { style: 'margin-top:12px' }, h('p', { class: 'eyebrow' }, ay.full ? 'Causes to avoid (Nidana parivarjana)' : 'Causes to avoid'), list(s.ayush.nidana_parivarjana)),
+    s.ayush?.ayush_suggestions?.length > 0 && h('div', { style: 'margin-top:12px' }, h('p', { class: 'eyebrow' }, 'Diet and lifestyle to consider'), list(s.ayush.ayush_suggestions)));
 }
 
 function chatPanel(r) {

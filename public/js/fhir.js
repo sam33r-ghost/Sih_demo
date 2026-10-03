@@ -2,6 +2,8 @@
 // the case sheet, plus the referenced Patient, Encounter, Condition, MedicationStatement, AllergyIntolerance and
 // Observation resources. Pushed to the HIS outbox on sign-off. Deterministic mapping — no AI involved.
 
+import { SYSTEMS, EXAMS, systemOf, systemName } from './ayush.js';
+
 const uuid = () => crypto.randomUUID();
 const ref = (e) => ({ reference: `urn:uuid:${e.id}` });
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
@@ -30,6 +32,7 @@ export function buildFhirBundle(patient, intake) {
     subject: ref(pat),
     period: { start: intake.created_at, end: intake.signed_off_at ?? now },
     priority: { text: intake.triage_level },
+    serviceType: { text: systemName(systemOf(intake)) },
     reasonCode: [{ text: s.chief_complaint ?? intake.transcript_english ?? '' }],
   };
 
@@ -71,21 +74,29 @@ export function buildFhirBundle(patient, intake) {
     };
   }));
 
-  // Ayurveda assessment: patient-reported (Dashavidha / core) + physician Ashtavidha examination, as Observations.
+  // AYUSH assessment in the visit's system: patient-reported (constitution / Mizaj / generals / lifestyle / core) and the
+  // physician examination of that system (Ashtavidha, Envagai Thervu, Nabz-Baul-Baraz, ...), as Observations.
   const ay = intake.ayush ?? {};
+  const sysKey = systemOf(intake);
+  const sys = SYSTEMS[ay.system ?? sysKey] ?? SYSTEMS.ayurvedic;
   const ayObs = (name, value) => value && {
     id: uuid(), resourceType: 'Observation', status: 'final',
-    category: [{ text: 'ayurveda-assessment' }], code: { text: name }, subject: ref(pat), encounter: ref(enc), valueString: String(value),
+    category: [{ text: 'ayush-assessment' }], code: { text: name }, subject: ref(pat), encounter: ref(enc), valueString: String(value),
   };
-  const ASHTA = { nadi: 'Nadi (pulse)', mutra: 'Mutra (urine)', mala: 'Mala (stool)', jihva: 'Jihva (tongue)', shabda: 'Shabda (voice)',
-    sparsha: 'Sparsha (touch)', drik: 'Drik (eyes)', akriti: 'Akriti (build)', sara: 'Sara (tissue excellence)',
-    darshana: 'Darshana (inspection)', sparshana: 'Sparshana (palpation)' };
+  const humours = ay.prakriti?.humours ?? sys.humours ?? ['Vata', 'Pitta', 'Kapha'];
+  const pct = (m) => m && `${m.label} (${['v', 'p', 'k'].map((d, i) => `${humours[i]} ${m.pct[d]}%`).join(', ')})`;
+  const examSys = ay.exam_system ?? (sysKey === 'allopathic' ? 'ayurvedic' : sysKey);
+  const exam = EXAMS[examSys] ?? EXAMS.ayurvedic;
   const sm = ay.samprapti ?? {};
   const ayurveda = [
-    ayObs('Prakriti (constitution)', ay.prakriti && `${ay.prakriti.label} (V${ay.prakriti.pct.v} P${ay.prakriti.pct.p} K${ay.prakriti.pct.k})`),
-    ayObs('Vikriti (current imbalance)', ay.vikriti && `${ay.vikriti.label} aggravation`),
-    ayObs('Agni (digestive capacity)', ay.agni), ayObs('Koshtha (bowel nature)', ay.koshtha), ayObs('Nidra (sleep)', ay.nidra),
-    ...Object.entries(ASHTA).map(([k, name]) => ayObs(`${name} - physician examination`, ay.exam?.[k])),
+    ayObs(`${sys.constitution ?? 'Prakriti'} (constitution)`, pct(ay.prakriti)),
+    ayObs(`${sys.imbalance ?? 'Vikriti'} (current imbalance)`, ay.vikriti && `${ay.vikriti.label} aggravation`),
+    ayObs('Mizaj (Unani temperament)', ay.mizaj && `${ay.mizaj.label} (${ay.mizaj.english})`),
+    ...(ay.homoeopathy ?? []).map(([k, v]) => ayObs(`Homoeopathic general / modality: ${k}`, v)),
+    ...(ay.lifestyle ?? []).map(([k, v]) => ayObs(`Lifestyle (Yoga & Naturopathy): ${k}`, v)),
+    ayObs(ay.full ? 'Agni (digestive capacity)' : 'Digestion', ay.agni), ayObs(ay.full ? 'Koshtha (bowel nature)' : 'Bowel habit', ay.koshtha),
+    ayObs(ay.full ? 'Nidra (sleep)' : 'Sleep', ay.nidra),
+    ...Object.entries(exam.fields).map(([k, [name, meaning]]) => ayObs(`${name} (${meaning}) - ${systemName(examSys)} physician examination`, ay.exam?.[k])),
     ayObs('Samprapti (pathogenesis)', [sm.dosha?.length && `Dosha: ${sm.dosha.join(', ')}`, sm.dushya?.length && `Dushya: ${sm.dushya.join(', ')}`,
       sm.srotas?.length && `Srotas: ${sm.srotas.join(', ')}`, sm.agni && `Agni: ${sm.agni}`, sm.ama, sm.site && `Site: ${sm.site}`].filter(Boolean).join('; ')),
   ].filter(Boolean);
@@ -118,7 +129,7 @@ export function buildFhirBundle(patient, intake) {
       section('Personal history', [], s.personal_history ?? s.social_history ?? []),
       section('Review of systems', [], [ros.positives?.length && `Positive: ${ros.positives.join('; ')}`, ros.negatives?.length && `Negative: ${ros.negatives.join('; ')}`]),
       section('Investigations', labs, s.prior_investigations ?? []),
-      section('Ayurveda assessment', ayurveda, [s.ayush?.vikriti_assessment, s.ayush?.agni_koshtha,
+      section(`AYUSH assessment (${systemName(sysKey)})`, ayurveda, [s.ayush?.system_assessment, s.ayush?.vikriti_assessment, s.ayush?.agni_koshtha,
         ...(ay.nidana ?? []).length ? [`Nidana: ${ay.nidana.join(', ')}`] : []].filter(Boolean)),
       section('Diagnosis', diagnoses),
       section('Clinical notes', [], [intake.doctor_notes, `Summary review: ${intake.summary_status ?? 'draft'}`]),
