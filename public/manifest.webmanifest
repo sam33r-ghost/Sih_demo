@@ -4,6 +4,6 @@
   "start_url": "/patient.html",
   "display": "standalone",
   "background_color": "#f4f6f5",
-  "theme_color": "#0f766e",
+  "theme_color": "#0b3a75",
   "icons": [{ "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
 }

@@ -1,4 +1,4 @@
-// Voice capture -> 16 kHz mono WAV (a format Gemini accepts on every model).
+// Voice capture -> 16 kHz mono WAV (accepted by every speech model).
 import { blobToBase64, apiFetch } from './core.js';
 
 export class VoiceRecorder {
@@ -44,8 +44,8 @@ export class VoiceRecorder {
     this.ctx.close();
     this.recorder = null;
     const blob = new Blob(this.chunks, { type: rec.mimeType || 'audio/webm' });
-    const wav = await toWav16k(blob);
-    return { base64: await blobToBase64(wav), mime: 'audio/wav', seconds: (Date.now() - this.startedAt) / 1000 };
+    const { wav, speechSeconds } = await toWav16k(blob);
+    return { base64: await blobToBase64(wav), mime: 'audio/wav', seconds: (Date.now() - this.startedAt) / 1000, speechSeconds };
   }
 
   cancel() {
@@ -67,6 +67,7 @@ async function toWav16k(blob) {
   src.connect(off.destination);
   src.start();
   const pcm = (await off.startRendering()).getChannelData(0);
+  const speechSeconds = speechDuration(pcm, rate);
 
   const view = new DataView(new ArrayBuffer(44 + pcm.length * 2));
   const str = (o, s) => [...s].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
@@ -78,10 +79,28 @@ async function toWav16k(blob) {
     const s = Math.max(-1, Math.min(1, pcm[i]));
     view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
   }
-  return new Blob([view], { type: 'audio/wav' });
+  return { wav: new Blob([view], { type: 'audio/wav' }), speechSeconds };
 }
 
-// ---- Text-to-speech: Gemini TTS (natural voices for every Indian language), browser voice fallback ----
+/**
+ * Seconds of probable speech in the clip: 20 ms frames clearly louder than the background. Lets the kiosk refuse
+ * a silent or noise-only recording instead of sending it to the AI, which can otherwise invent a complaint.
+ */
+export function speechDuration(pcm, rate) {
+  const size = Math.round(rate * 0.02);
+  const rms = [];
+  for (let i = 0; i + size <= pcm.length; i += size) {
+    let sum = 0;
+    for (let j = i; j < i + size; j++) sum += pcm[j] * pcm[j];
+    rms.push(Math.sqrt(sum / size));
+  }
+  if (!rms.length) return 0;
+  const floor = [...rms].sort((a, b) => a - b)[Math.floor(rms.length * 0.2)]; // quietest 20 %: room noise
+  const threshold = Math.max(0.015, floor * 3);
+  return rms.filter((r) => r > threshold).length * 0.02;
+}
+
+// ---- Text-to-speech: natural voices for every Indian language, browser voice fallback ----
 const ttsCache = new Map(); // text -> object URL of the WAV
 let speakSeq = 0;
 let current = null;

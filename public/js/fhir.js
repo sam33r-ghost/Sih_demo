@@ -71,6 +71,25 @@ export function buildFhirBundle(patient, intake) {
     };
   }));
 
+  // Ayurveda assessment: patient-reported (Dashavidha / core) + physician Ashtavidha examination, as Observations.
+  const ay = intake.ayush ?? {};
+  const ayObs = (name, value) => value && {
+    id: uuid(), resourceType: 'Observation', status: 'final',
+    category: [{ text: 'ayurveda-assessment' }], code: { text: name }, subject: ref(pat), encounter: ref(enc), valueString: String(value),
+  };
+  const ASHTA = { nadi: 'Nadi (pulse)', mutra: 'Mutra (urine)', mala: 'Mala (stool)', jihva: 'Jihva (tongue)', shabda: 'Shabda (voice)',
+    sparsha: 'Sparsha (touch)', drik: 'Drik (eyes)', akriti: 'Akriti (build)', sara: 'Sara (tissue excellence)',
+    darshana: 'Darshana (inspection)', sparshana: 'Sparshana (palpation)' };
+  const sm = ay.samprapti ?? {};
+  const ayurveda = [
+    ayObs('Prakriti (constitution)', ay.prakriti && `${ay.prakriti.label} (V${ay.prakriti.pct.v} P${ay.prakriti.pct.p} K${ay.prakriti.pct.k})`),
+    ayObs('Vikriti (current imbalance)', ay.vikriti && `${ay.vikriti.label} aggravation`),
+    ayObs('Agni (digestive capacity)', ay.agni), ayObs('Koshtha (bowel nature)', ay.koshtha), ayObs('Nidra (sleep)', ay.nidra),
+    ...Object.entries(ASHTA).map(([k, name]) => ayObs(`${name} - physician examination`, ay.exam?.[k])),
+    ayObs('Samprapti (pathogenesis)', [sm.dosha?.length && `Dosha: ${sm.dosha.join(', ')}`, sm.dushya?.length && `Dushya: ${sm.dushya.join(', ')}`,
+      sm.srotas?.length && `Srotas: ${sm.srotas.join(', ')}`, sm.agni && `Agni: ${sm.agni}`, sm.ama, sm.site && `Site: ${sm.site}`].filter(Boolean).join('; ')),
+  ].filter(Boolean);
+
   const section = (title, entries, lines = []) => ({
     title,
     code: { text: title },
@@ -99,12 +118,14 @@ export function buildFhirBundle(patient, intake) {
       section('Personal history', [], s.personal_history ?? s.social_history ?? []),
       section('Review of systems', [], [ros.positives?.length && `Positive: ${ros.positives.join('; ')}`, ros.negatives?.length && `Negative: ${ros.negatives.join('; ')}`]),
       section('Investigations', labs, s.prior_investigations ?? []),
+      section('Ayurveda assessment', ayurveda, [s.ayush?.vikriti_assessment, s.ayush?.agni_koshtha,
+        ...(ay.nidana ?? []).length ? [`Nidana: ${ay.nidana.join(', ')}`] : []].filter(Boolean)),
       section('Diagnosis', diagnoses),
       section('Clinical notes', [], [intake.doctor_notes, `Summary review: ${intake.summary_status ?? 'draft'}`]),
     ],
   };
 
-  const resources = [composition, pat, enc, ...complaints, ...history, ...allergies, ...meds, ...labs, ...diagnoses];
+  const resources = [composition, pat, enc, ...complaints, ...history, ...allergies, ...meds, ...labs, ...ayurveda, ...diagnoses];
   return {
     resourceType: 'Bundle',
     id: uuid(),

@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Nidan · Patient Check-in</title>
-  <meta name="theme-color" content="#0f766e">
+  <meta name="theme-color" content="#0b3a75">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
@@ -23,11 +23,16 @@
       <button class="a11y-btn" data-a11y="large" aria-pressed="false" title="Large text">A+<span>Large</span></button>
       <button class="a11y-btn" data-a11y="contrast" aria-pressed="false" title="High contrast">◐<span>Contrast</span></button>
     </div>
-    <button class="btn btn-ghost btn-sm" id="lang-btn" hidden>🌐 <span></span></button>
+    <button class="btn btn-ghost btn-sm" id="lang-btn" hidden aria-label="Change language">🌐 <span></span></button>
+    <button class="btn btn-help" id="help-btn" aria-label="Help: call a staff member">🙋 <span>Help</span></button>
   </header>
   <main class="kiosk">
-    <div class="steps" id="steps" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
-    <div id="app" aria-live="polite"><div class="loading"><div class="spinner"></div></div></div>
+    <ol class="steps" id="steps" aria-label="Check-in progress">
+      <li><i></i><span>Language</span></li><li><i></i><span>Check-in</span></li><li><i></i><span>Your problem</span></li>
+      <li><i></i><span>Questions</span></li><li><i></i><span>Reports</span></li><li><i></i><span>Finish</span></li>
+    </ol>
+    <p class="sr-only" id="sr-status" aria-live="polite"></p>
+    <div id="app"><div class="loading"><div class="spinner"></div></div></div>
   </main>
   <script type="module" src="/js/patient.js"></script>
 </body>

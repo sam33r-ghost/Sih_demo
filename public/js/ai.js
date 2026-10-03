@@ -1,9 +1,9 @@
-// Every Gemini task Nidan performs lives here, each with a strict JSON response schema.
-import { gemini, langName } from './core.js';
+// Every AI task Nidan performs lives here, each with a strict JSON response schema.
+import { ai, langName } from './core.js';
 import { SYMPTOM_KEYS, answersForDoctor } from './questions.js';
 
 /**
- * De-identified case context sent to Gemini: no name, phone or ABHA number leaves Supabase.
+ * De-identified case context sent to the AI: no name, phone or ABHA number leaves the database.
  * Used for the patient-side summary and the doctor's "regenerate" / "ask" actions.
  */
 export function buildCaseContext(patient, intake, pastRecords = []) {
@@ -20,7 +20,9 @@ export function buildCaseContext(patient, intake, pastRecords = []) {
     },
     questionnaire: answersForDoctor(intake.answers ?? {}),
     rule_based_red_flags: intake.red_flags ?? [],
-    ayurveda_dashavidha: intake.ayush ?? null,
+    ayurveda_dashavidha: intake.ayush ? { ...intake.ayush, exam: undefined, samprapti: undefined } : null,
+    ayurveda_physician_examination: intake.ayush?.exam ?? null,
+    ayurveda_samprapti_by_physician: intake.ayush?.samprapti ?? null,
     scanned_documents: (intake.documents ?? []).map((d) => d.extracted),
     earlier_records_from_health_vault: pastRecords.map((r) => ({ date: r.doc_date, type: r.doc_type, ...r.extracted })),
   };
@@ -42,6 +44,7 @@ const inline = (base64, mime) => ({ inline_data: { mime_type: mime, data: base64
 
 // ---------------------------------------------------------------------------------------------
 const COMPLAINT_SCHEMA = OBJ({
+  heard_speech: { type: 'BOOLEAN', description: 'false if the audio has no clear human speech (silence, breathing, background noise, music). Then leave every other field empty: never invent words or symptoms. true for typed or tapped input.' },
   transcript_original: S('Verbatim transcript in the original language and script. For typed/tapped input, repeat it.'),
   transcript_english: S('Faithful English translation.'),
   detected_language: S('Language name, e.g. Hindi, Tamil, Hinglish.'),
@@ -68,34 +71,34 @@ export async function analyzeComplaint({ audio, text, tapped = [], lang, age, ge
     text: `Patient: ${age ?? '?'} y, ${gender ?? 'unknown gender'}. Preferred language: ${langName(lang)}.
 ${tapped.length ? `Symptoms tapped on screen: ${tapped.join(', ')}.` : ''}
 ${text ? `Patient typed: """${text}"""` : ''}
-${audio ? 'The attached audio is the patient describing their problem. Transcribe and analyse it.' : ''}
-Extract the presenting complaint.`,
+${audio ? 'The attached audio should be the patient describing their problem. Transcribe and analyse ONLY words that are clearly spoken. If you cannot hear clear speech, set heard_speech=false and return empty fields.' : ''}
+Extract the presenting complaint. Use only what the patient actually said, typed or tapped.`,
   }];
   if (audio) parts.push(inline(audio.base64, audio.mime));
-  return gemini({ system: CLINICAL_SYSTEM, parts, schema: COMPLAINT_SCHEMA });
+  return ai({ system: CLINICAL_SYSTEM, parts, schema: COMPLAINT_SCHEMA });
 }
 
 /** Short spoken answer to a single question -> text. */
 export async function transcribeAnswer({ audio, lang, question }) {
-  return gemini({
-    system: 'You transcribe short patient answers recorded in a hospital. Output only what was said.',
+  return ai({
+    system: 'You transcribe short patient answers recorded in a hospital. Output only what was clearly said. If there is no clear speech, set heard_speech=false and leave the text empty; never guess.',
     parts: [
       { text: `Question asked: "${question}". Expected language: ${langName(lang)}. Transcribe the answer and translate it to English.` },
       inline(audio.base64, audio.mime),
     ],
-    schema: OBJ({ original: S('Verbatim transcript'), english: S('English translation') }),
+    schema: OBJ({ heard_speech: { type: 'BOOLEAN' }, original: S('Verbatim transcript, or "" if nothing was said'), english: S('English translation, or ""') }),
   });
 }
 
 /**
- * Dual-mode input: the patient answers a tap question by speaking. Gemini maps what they said onto
+ * Dual-mode input: the patient answers a tap question by speaking. The AI maps what they said onto
  * the question's fixed options, so the deterministic engine still receives a valid option value.
  */
 export async function matchSpokenAnswer({ audio, lang, question }) {
   const choices = question.options?.map(([value, label]) => ({ value, label })) ?? [];
   const kind = question.type === 'multi' ? 'one or more options' : question.type === 'single' ? 'exactly one option'
     : question.type === 'scale' ? `a number from ${question.min} to ${question.max}` : `a number (${question.unit ?? ''})`;
-  return gemini({
+  return ai({
     system: `You map a patient's spoken answer onto a fixed questionnaire. Patients speak Indian languages, code-mix and use colloquial words.
 Never invent an answer: if the audio does not clearly answer the question, set understood=false.`,
     parts: [
@@ -116,7 +119,7 @@ Never invent an answer: if the audio does not clearly answer the question, set u
  * discharge? hearing loss?) that the deterministic questionnaire did not already cover.
  */
 export async function generateFollowUps({ complaint, answers, lang, age, gender }) {
-  const res = await gemini({
+  const res = await ai({
     system: `${CLINICAL_SYSTEM}
 You are a senior physician taking history. Given what the patient said and what the fixed questionnaire already asked,
 propose at most 3 SHORT follow-up questions that would most change the doctor's assessment (missing HPI details, key positives/negatives).
@@ -139,7 +142,7 @@ Write every question and option in simple ${langName(lang)} (native script), AND
 
 /** Photo of an ABHA card / Aadhaar card -> identity fields for check-in. Aadhaar number is reduced to last 4. */
 export async function readIdCard({ base64, mime }) {
-  const r = await gemini({
+  const r = await ai({
     system: `You read Indian health/identity cards for hospital check-in: ABHA (Ayushman Bharat Health Account) cards, Aadhaar cards, PM-JAY cards.
 Extract only what is printed. For Aadhaar, output ONLY the last 4 digits of the Aadhaar number; never the full number.`,
     parts: [{ text: 'Extract the identity details from this card.' }, inline(base64, mime)],
@@ -167,7 +170,7 @@ export async function translateStrings(strings, lang, cacheKey) {
     if (cached && Object.keys(strings).every((k) => k in cached)) return cached;
   } catch { /* storage unavailable */ }
 
-  const rows = await gemini({
+  const rows = await ai({
     system: `You translate patient-facing hospital kiosk text into ${langName(lang)} for rural and elderly users.
 Use simple everyday words in the native script (not transliteration). Keep medical meaning exact. Keep numbers, °F, units and symbols like "(0 = … 10 = …)" intact.`,
     parts: [{ text: JSON.stringify(Object.entries(strings).map(([k, t]) => ({ k, t }))) }],
@@ -211,7 +214,7 @@ const DOCUMENT_SCHEMA = OBJ({
 
 /** Photo/PDF of an old prescription or lab report -> structured medicines + lab values. */
 export async function extractDocument({ base64, mime }) {
-  return gemini({
+  return ai({
     system: `You digitise Indian medical documents, including messy handwritten prescriptions.
 Documents may be printed or handwritten, in English, Hindi or any regional language; output everything in English.
 Read abbreviations (OD, BD, TDS, HS, SOS, 1-0-1, AC/PC) and normalise them. Correct obvious brand-name misspellings to the real Indian brand.
@@ -260,15 +263,18 @@ const SUMMARY_SCHEMA = OBJ({
   icd11: ARR(OBJ({ code: S('ICD-11 MMS code, only if confident, else ""'), title: S('') }), 'Provisional, symptom-level'),
   ayush: OBJ({
     applicable: { type: 'BOOLEAN' },
-    prakriti_assessment: S('Interpret the computed Prakriti scores in 1–2 sentences, or ""'),
-    vikriti_assessment: S('Which dosha appears aggravated and why, or ""'),
+    prakriti_assessment: S('Interpret the computed Prakriti in 1–2 sentences, or "" if Prakriti was not assessed'),
+    vikriti_assessment: S('Which dosha appears aggravated and why (symptoms, Agni, Koshtha, Nidra, physician examination), or ""'),
+    agni_koshtha: S('One sentence on Agni, Koshtha, Mala, Mutra and Nidra from the answers'),
+    samprapti: S('Probable Samprapti in one line: dosha, dushya, srotas, agni, ama, or "" if insufficient data'),
+    nidana_parivarjana: ARR(S('Causative factor (Nidana) the patient should avoid, from their own answers'), 'max 4'),
     namaste: ARR(OBJ({
       term: S('NAMASTE Ayurveda morbidity term (Sanskrit, with English gloss)'),
       code: S('NAMASTE code only if certain, otherwise ""'),
       rationale: S('Short'),
     }), 'Candidate NAMASTE terminology mappings, max 3'),
     ayush_suggestions: ARR(S('Pathya-apathya / lifestyle points for the AYUSH physician to consider, max 4')),
-  }, ['applicable', 'namaste']),
+  }, ['applicable', 'vikriti_assessment', 'agni_koshtha', 'namaste']),
   patient_recap: S('For the patient to confirm, IN THEIR LANGUAGE (native script), 3–5 short simple sentences: what they told us (problem, since when, key answers, medicines). No medical jargon, no diagnosis.'),
   patient_message: S('2 short, kind sentences to the patient in THEIR language: what happens next. No diagnosis, no medicine advice.'),
 }, ['one_liner', 'chief_complaint', 'hpi', 'symptoms', 'past_history', 'past_surgical', 'current_medications', 'allergies',
@@ -276,14 +282,17 @@ const SUMMARY_SCHEMA = OBJ({
   'triage_level', 'triage_reason', 'considerations', 'questions_for_doctor', 'ayush', 'patient_recap', 'patient_message']);
 
 export async function generateSummary(ctx) {
-  return gemini({
+  return ai({
     system: `${CLINICAL_SYSTEM}
 You write the 30-second pre-consultation case summary shown on the doctor's screen, in standard case-sheet order:
 Chief complaint -> HPI -> Past medical/surgical -> Drug & allergy -> Family -> Personal -> Review of systems -> Prior investigations.
-The question answers come from a deterministic questionnaire and are reliable; entries marked ai=true are Gemini follow-ups the patient answered.
+The question answers come from a deterministic questionnaire and are reliable; entries marked ai=true are AI follow-ups the patient answered.
 Scanned document data and health-vault records may contain OCR errors; order prior investigations by date.
 Check every medicine (reported, scanned, and from the vault) against each other, the allergies and the chronic illnesses for interactions, duplicates and contraindications.
-For AYUSH cases, the Dashavidha Pariksha table was computed deterministically from patient answers; interpret it, do not recompute it.
+Every visit carries an Ayurvedic core assessment (Nidana, Agni, Koshtha / Mala, Mutra, Nidra, Ahara-Vihara), so the "ayush"
+section always applies, whatever consultation type was chosen. Ayurveda and integrated visits add the full Dashavidha Pariksha;
+it was computed deterministically from patient answers: interpret it, do not recompute it. If the physician has recorded an
+Ashtavidha / Trividha examination or Samprapti, it overrides patient-reported data.
 Map Ayurvedic findings to NAMASTE (National AYUSH Morbidity & Standardized Terminologies Electronic) terms. Only give a code if you are certain; the physician will verify on the NAMASTE portal.`,
     parts: [{ text: JSON.stringify(ctx, null, 1) }],
     schema: SUMMARY_SCHEMA,
@@ -311,7 +320,7 @@ Translate enum-like values (triage_level, likelihood, severity, type) NOT at all
     .map((keys) => Object.fromEntries(Object.entries(rest).filter(([k]) => keys.includes(k) && k in SUMMARY_SCHEMA.properties)))
     .filter((chunk) => Object.keys(chunk).length);
 
-  const translated = await Promise.all(chunks.map((chunk) => gemini({
+  const translated = await Promise.all(chunks.map((chunk) => ai({
     system,
     parts: [{ text: JSON.stringify(chunk) }],
     // Require exactly the fields we sent, so none are silently dropped in translation.
@@ -330,7 +339,7 @@ Translate enum-like values (triage_level, likelihood, severity, type) NOT at all
 /** Free-text question from the doctor about the open case. */
 export async function askAboutCase(caseContext, question, history = []) {
   const convo = history.map((m) => `${m.role === 'doctor' ? 'Doctor' : 'Nidan'}: ${m.text}`).join('\n');
-  return gemini({
+  return ai({
     system: `${CLINICAL_SYSTEM}
 You are now answering the treating doctor directly (not the patient). Be brief (under 120 words), cite which case facts you used, and say clearly when the case data is insufficient.`,
     parts: [{ text: `CASE:\n${JSON.stringify(caseContext)}\n\n${convo}\nDoctor: ${question}` }],

@@ -1,5 +1,5 @@
-// Face ID fallback for when Aadhaar (UIDAI FaceRD) authentication is not available.
-// face-api.js produces a 128-d descriptor; matching happens in Postgres via pgvector (match_face RPC).
+// Face scan with liveness check, used by the Aadhaar face authentication (UIDAI FaceRD) demo.
+// A 128-d face descriptor is computed on-device; matching happens in the database (match_face RPC).
 import * as faceapi from 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.esm.js';
 
 const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';

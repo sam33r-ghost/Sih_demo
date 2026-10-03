@@ -1,6 +1,10 @@
 // Deterministic intake engine: fixed question bank + rule-based branching, triage and
-// Ayurvedic Dashavidha scoring. Gemini never decides what to ask, so it cannot hallucinate
+// Ayurvedic Dashavidha scoring. The AI never decides what to ask, so it cannot hallucinate
 // a question; it only transcribes, translates and summarises.
+//
+// AYUSH is part of every visit: all patients answer a short Ayurvedic core (Nidana, Agni, Koshtha / Mala,
+// Mutra, Nidra, Ahara-Vihara), which doubles as the personal history. Ayurveda and integrated visits add the
+// full Dashavidha Pariksha (Prakriti, Vikriti, Samhanana, Pramana, Satmya, Sattva, Ahara / Vyayama Shakti).
 
 export const SYMPTOMS = [
   { key: 'fever', label: 'Fever', icon: '🌡️' },
@@ -25,6 +29,7 @@ export const SYMPTOM_KEYS = SYMPTOMS.map((s) => s.key);
 const YES_NO = [['yes', 'Yes'], ['no', 'No']];
 const has = (s, k) => s.symptomKeys.has(k);
 const isAyur = (s) => s.system === 'ayurvedic' || s.system === 'integrative';
+const always = () => true;
 const PAIN_KEYS = ['chest_pain', 'headache', 'abdominal_pain', 'joint_pain'];
 const hasPain = (s) => PAIN_KEYS.some((k) => has(s, k));
 const fertileFemale = (s) => s.gender === 'female' && s.age >= 12 && s.age <= 50;
@@ -43,7 +48,7 @@ export const SECTIONS = {
   drug: 'Drug & allergy history',
   family: 'Family history',
   personal: 'Personal history',
-  ayurveda: 'Ayurveda assessment',
+  ayurveda: 'Ayurveda assessment (Dashavidha · Ahara-Vihara)',
 };
 
 export const QUESTIONS = [
@@ -128,20 +133,12 @@ export const QUESTIONS = [
   // ---- Personal history -------------------------------------------------------------------
   { id: 'habits', section: 'personal', type: 'multi', exclusive: 'none', text: 'Do you use any of these?',
     options: [['smoking', 'Smoking / bidi'], ['alcohol', 'Alcohol'], ['tobacco', 'Chewing tobacco / gutka'], ['none', 'None']] },
-  { id: 'appetite', section: 'personal', when: (s) => !isAyur(s), type: 'single', text: 'How is your appetite?',
-    options: [['normal', 'Normal'], ['reduced', 'Reduced'], ['increased', 'Increased']] },
-  { id: 'sleep', section: 'personal', when: (s) => !isAyur(s), type: 'single', text: 'How is your sleep?',
-    options: [['normal', 'Normal'], ['reduced', 'Less than usual'], ['excess', 'More than usual']] },
-  { id: 'bowel_bladder', section: 'personal', when: (s) => !isAyur(s), type: 'single', text: 'How are your bowel and bladder habits?',
-    options: [['normal', 'Normal'], ['constipation', 'Constipation'], ['loose', 'Loose motions'], ['urine', 'Urine problems']] },
-  { id: 'diet', section: 'personal', when: (s) => !isAyur(s), type: 'single', text: 'What is your diet?',
-    options: [['veg', 'Vegetarian'], ['egg', 'Vegetarian + eggs'], ['nonveg', 'Non-vegetarian']] },
   { id: 'occupation', section: 'personal', type: 'single', text: 'What kind of work do you do?',
     options: [['farm', 'Farming / outdoor labour'], ['factory', 'Factory / mining / construction'], ['office', 'Office / desk work'],
       ['driver', 'Driving'], ['home', 'Homemaker'], ['student', 'Student'], ['retired', 'Retired / not working'], ['other', 'Other']] },
 
   // ---- Ayurveda: Nidana, Dashavidha Pariksha, Agni/Koshtha, Ahara-Vihara ------------------
-  { id: 'ay_nidana', when: isAyur, dasha: 'nidana', type: 'multi', exclusive: 'unknown', text: 'What do you think started or worsened this problem?',
+  { id: 'ay_nidana', when: always, core: true, dasha: 'nidana', type: 'multi', exclusive: 'unknown', text: 'What do you think started or worsened this problem?',
     options: [['food', 'Change in food / outside food'], ['weather', 'Change in weather'], ['stress', 'Stress or worry'],
       ['late_nights', 'Late nights / poor sleep'], ['overwork', 'Overwork / heavy exertion'], ['travel', 'Travel'],
       ['suppression', 'Holding urine / stool / sneezes'], ['injury', 'Injury'], ['unknown', 'I don’t know']] },
@@ -167,34 +164,45 @@ export const QUESTIONS = [
   { id: 'ay_weight', when: isAyur, dasha: 'pramana', type: 'number', optional: true, min: 3, max: 250, unit: 'kg', text: 'What is your weight (kg)?' },
   { id: 'ay_satmya', when: isAyur, dasha: 'satmya', type: 'multi', text: 'Which tastes do you eat most or crave?',
     options: [['sweet', 'Sweet'], ['sour', 'Sour'], ['salty', 'Salty'], ['pungent', 'Spicy'], ['bitter', 'Bitter'], ['astringent', 'Astringent']] },
-  { id: 'ay_diet', when: isAyur, dasha: 'satmya', type: 'single', text: 'What is your diet?',
+  { id: 'ay_diet', when: always, core: true, dasha: 'satmya', type: 'single', text: 'What is your diet?',
     options: [['veg', 'Vegetarian'], ['egg', 'Vegetarian + eggs'], ['nonveg', 'Non-vegetarian']] },
-  { id: 'ay_meals', when: isAyur, dasha: 'ahara', type: 'single', text: 'When do you usually eat?',
+  { id: 'ay_meals', when: always, core: true, dasha: 'ahara', type: 'single', text: 'When do you usually eat?',
     options: [['regular', 'At fixed times every day'], ['irregular', 'At irregular times'], ['skip', 'I often skip meals'], ['late', 'Dinner late at night']] },
-  { id: 'ay_food_habits', when: isAyur, dasha: 'ahara', type: 'multi', exclusive: 'none', text: 'Which of these do you have often?',
+  { id: 'ay_food_habits', when: always, core: true, dasha: 'ahara', type: 'multi', exclusive: 'none', text: 'Which of these do you have often?',
     options: [['fried', 'Fried or oily food'], ['spicy', 'Very spicy food'], ['junk', 'Packaged / junk food'], ['cold', 'Cold drinks or ice cream'],
       ['curd_night', 'Curd at night'], ['tea', 'Tea / coffee more than 3 cups a day'], ['incompatible', 'Milk with fish, salt or sour fruit'], ['none', 'None of these']] },
   { id: 'ay_day_sleep', when: isAyur, dasha: 'vihara', type: 'single', options: YES_NO, text: 'Do you usually sleep during the day?' },
-  { id: 'ay_night', when: isAyur, dasha: 'vihara', type: 'single', text: 'When do you usually go to sleep?',
+  { id: 'ay_nidra', when: always, core: true, dasha: 'nidra', type: 'single', text: 'How is your sleep these days?',
+    options: [['sound', 'Sound and refreshing'], ['less', 'Less than usual, wake up often'], ['more', 'More than usual, feel heavy'],
+      ['disturbed', 'Hard to fall asleep']] },
+  { id: 'ay_night', when: always, core: true, dasha: 'vihara', type: 'single', text: 'When do you usually go to sleep?',
     options: [['early', 'Before 11 pm'], ['late', 'After midnight'], ['shift', 'Night shifts / changing times']] },
-  { id: 'ay_exercise', when: isAyur, dasha: 'vihara', type: 'single', text: 'How often do you exercise, walk or do yoga?',
+  { id: 'ay_exercise', when: always, core: true, dasha: 'vihara', type: 'single', text: 'How often do you exercise, walk or do yoga?',
     options: [['daily', 'Daily'], ['sometimes', '2–3 times a week'], ['rarely', 'Rarely or never']] },
   { id: 'ay_sattva', when: isAyur, dasha: 'sattva', type: 'single', text: 'When facing pain or bad news, you…',
     options: [['avara', 'Get easily overwhelmed'], ['madhyama', 'Cope with some support'], ['pravara', 'Stay steady and composed']] },
   { id: 'ay_ahara', when: isAyur, dasha: 'aharashakti', type: 'single', text: 'How much food can you eat and digest comfortably?',
     options: [['avara', 'Little — feel heavy easily'], ['madhyama', 'A normal amount'], ['pravara', 'A lot — digest easily']] },
-  { id: 'ay_agni', when: isAyur, dasha: 'agni', type: 'single', text: 'After meals, how does your digestion feel?',
+  { id: 'ay_agni', when: always, core: true, dasha: 'agni', type: 'single', text: 'After meals, how does your digestion feel?',
     options: [['vishama', 'Irregular — sometimes fine, sometimes gas or bloating'], ['tikshna', 'Very strong — hungry soon, acidity if a meal is late'],
       ['manda', 'Slow — heavy and sleepy after meals'], ['sama', 'Normal and comfortable']] },
   { id: 'ay_vyayama', when: isAyur, dasha: 'vyayamashakti', type: 'single', text: 'How much physical work can you do before tiring?',
     options: [['avara', 'I tire quickly'], ['madhyama', 'Moderate work'], ['pravara', 'Heavy work without tiring']] },
-  { id: 'ay_bowel', when: isAyur, dasha: 'mala', type: 'single', text: 'How are your bowel movements?',
+  { id: 'ay_bowel', when: always, core: true, dasha: 'mala', type: 'single', text: 'How are your bowel movements?',
     options: [['regular', 'Regular, daily'], ['constipated', 'Hard / constipated'], ['loose', 'Loose / frequent'], ['variable', 'Irregular']] },
-  { id: 'ay_mutra', when: isAyur, dasha: 'mutra', type: 'single', text: 'How is your urine?',
+  { id: 'ay_mutra', when: always, core: true, dasha: 'mutra', type: 'single', text: 'How is your urine?',
     options: [['normal', 'Normal'], ['frequent', 'Very frequent'], ['scanty', 'Less and dark yellow'], ['burning', 'Burning while passing']] },
 ];
 
 export const sectionOf = (q) => q.section ?? (q.dasha ? 'ayurveda' : 'hpi');
+
+/** Patient-friendly names for the Ayurveda chip on each question. */
+export const DASHA_LABEL = {
+  nidana: 'Nidana · cause', prakriti: 'Prakriti · body type', vikriti: 'Vikriti · imbalance', samhanana: 'Samhanana · build',
+  pramana: 'Pramana · measurements', satmya: 'Satmya · habits', ahara: 'Ahara · food', vihara: 'Vihara · lifestyle',
+  sattva: 'Sattva · mind', aharashakti: 'Ahara Shakti · digestion', agni: 'Agni · digestive fire',
+  vyayamashakti: 'Vyayama Shakti · stamina', mala: 'Mala · bowels', mutra: 'Mutra · urine', nidra: 'Nidra · sleep',
+};
 
 const byId = Object.fromEntries(QUESTIONS.map((q) => [q.id, q]));
 export const questionById = (id) => byId[id];
@@ -220,7 +228,7 @@ export function syncSymptomKeys(state) {
 
 /**
  * Human-readable Q&A list (English) for the doctor + the summary prompt, in case-sheet order.
- * Gemini's adaptive follow-ups live in answers._ai and are appended to the presenting illness.
+ * The AI adaptive follow-ups live in answers._ai and are appended to the presenting illness.
  */
 export function answersForDoctor(answers) {
   const out = [];
@@ -318,6 +326,7 @@ export function computeAyush(state) {
 
   const prakriti = doshaMix(prak);
   const vikriti = doshaMix(vik);
+  const NIDRA = { sound: 'Samyak nidra (sound)', less: 'Alpa nidra (reduced)', more: 'Ati nidra (excess)', disturbed: 'Anidra (difficulty sleeping)' };
   const AGNI = { vishama: 'Vishamagni (irregular, Vata)', tikshna: 'Tikshnagni (sharp, Pitta)', manda: 'Mandagni (slow, Kapha)', sama: 'Samagni (balanced)' };
   const KOSHTHA = { constipated: 'Krura (hard, Vata)', loose: 'Mridu (soft, Pitta)', regular: 'Madhya (moderate)', variable: 'Krura–Madhya (irregular)' };
   const list = (id) => (a[id] ?? []).filter((v) => v !== 'none' && v !== 'unknown').map((v) => questionById(id).options.find(([k]) => k === v)?.[1] ?? v);
@@ -327,6 +336,8 @@ export function computeAyush(state) {
     agni: AGNI[a.ay_agni] ?? null,
     koshtha: KOSHTHA[a.ay_bowel] ?? null,
     mutra: label('ay_mutra') ?? null,
+    nidra: NIDRA[a.ay_nidra] ?? null,
+    full: isAyur(state),
     nidana: list('ay_nidana'),
     ahara: [label('ay_meals'), ...list('ay_food_habits')].filter(Boolean),
     vihara: [
@@ -351,7 +362,7 @@ export function computeAyush(state) {
   };
 }
 
-/** Flat English string table for translating the question bank in one Gemini call. */
+/** Flat English string table for translating the question bank in one AI call. */
 export function questionStrings() {
   const out = {};
   for (const q of QUESTIONS) {
@@ -359,8 +370,9 @@ export function questionStrings() {
     for (const [v, l] of q.options ?? []) out[`q.${q.id}.${v}`] = l;
   }
   for (const s of SYMPTOMS) out[`sym.${s.key}`] = s.label;
+  for (const [k, l] of Object.entries(DASHA_LABEL)) out[`dasha.${k}`] = l;
   return out;
 }
 
-/** Plain-English label for an option value (used when Gemini maps a spoken answer to options). */
+/** Plain-English label for an option value (used when the AI maps a spoken answer to options). */
 export const optionLabel = (q, v) => q.options?.find(([k]) => k === v)?.[1] ?? v;

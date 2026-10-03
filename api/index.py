@@ -4,14 +4,15 @@ Nidan API — one handler for every /api route, used in two places:
 - Vercel:  deployed as a serverless function (this file's `handler` class), with /api/* rewritten here.
 - Local:   imported by ../server.py, which adds static file serving for public/.
 
-Routes
-  GET  /api/config  -> public runtime config (Supabase URL + publishable key, Gemini status)
-  POST /api/gemini  -> proxies generateContent so the API key never reaches the browser
-  POST /api/tts     -> Gemini text-to-speech for the audio guide, returned as WAV
+Routes (names are deliberately vendor-neutral: the browser never learns which AI provider is used)
+  GET  /api/config  -> public runtime config (database URL + publishable key, AI readiness)
+  POST /api/ai      -> proxies the model call so the API key never reaches the browser
+  POST /api/tts     -> text-to-speech for the audio guide, returned as WAV
 
 Standard library only — no requirements to install.
 """
 
+import array
 import base64
 import io
 import json
@@ -61,13 +62,13 @@ RATE_LIMIT = int(os.environ.get("RATE_LIMIT_PER_MIN", "20"))  # AI calls per cli
 def supabase_key_problem(key: str) -> str:
     """The publishable key is sent to browsers, so never let a secret/service_role key through."""
     if key.startswith("sb_secret_"):
-        return "SUPABASE_ANON_KEY is a SECRET key (sb_secret_…). Use the Publishable key (sb_publishable_…) instead."
+        return "The database key in .env is a secret key. Use the publishable key instead."
     if key.count(".") == 2:  # legacy JWT keys
         try:
             payload = key.split(".")[1]
             claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
             if claims.get("role") == "service_role":
-                return "SUPABASE_ANON_KEY is the service_role key. Use the anon (public) key instead."
+                return "The database key in .env is the service-role key. Use the publishable key instead."
         except ValueError:
             pass
     return ""
@@ -184,9 +185,24 @@ def extract_text(resp: dict) -> str:
     candidates = resp.get("candidates") or []
     if not candidates:
         reason = (resp.get("promptFeedback") or {}).get("blockReason", "no candidates")
-        raise RuntimeError(f"Gemini returned no answer ({reason})")
+        print(f"[nidan] no candidates: {reason}", file=sys.stderr)
+        raise RuntimeError("The AI service returned no answer. Please try again.")
     parts = (candidates[0].get("content") or {}).get("parts") or []
     return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def clean(value):
+    """Strip NUL / control characters the model occasionally emits: Postgres rejects \\u0000 in jsonb and the save fails."""
+    if isinstance(value, str):
+        return _CONTROL.sub("", value)
+    if isinstance(value, list):
+        return [clean(v) for v in value]
+    if isinstance(value, dict):
+        return {k: clean(v) for k, v in value.items()}
+    return value
 
 
 def parse_json(text: str):
@@ -194,7 +210,7 @@ def parse_json(text: str):
     fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.S)
     if fence:
         text = fence.group(1)
-    return json.loads(text)
+    return clean(json.loads(text))
 
 
 def generate(model: str, req: dict, timeout: int) -> dict:
@@ -236,7 +252,8 @@ def call_gemini(req: dict, budget: float | None = None) -> dict:
         for attempt in range(2):
             left = budget - (time.monotonic() - started)
             if left < 6:
-                raise RuntimeError(f"Gemini did not answer in time ({last_error}). Please try again.")
+                print(f"[nidan] AI timeout: {last_error}", file=sys.stderr)
+                raise RuntimeError("The AI service took too long to answer. Please try again.")
             try:
                 # Cap each attempt so an overloaded model fails over to the next one quickly.
                 resp = generate(model, req, timeout=int(max(6, min(30, left - 2))))
@@ -253,7 +270,8 @@ def call_gemini(req: dict, budget: float | None = None) -> dict:
                     continue
                 if err.code in RETRYABLE or err.code == 404:
                     break  # try the next model
-                raise RuntimeError(f"Gemini {last_error}") from None
+                print(f"[nidan] AI error: {last_error}", file=sys.stderr)
+                raise RuntimeError("The AI service could not process this request.") from None
             except (urllib.error.URLError, TimeoutError) as err:
                 last_error = f"{model}: {err}"
                 break
@@ -263,19 +281,65 @@ def call_gemini(req: dict, budget: float | None = None) -> dict:
                 _current_model = model
             break
     if resp is None:
-        raise RuntimeError(f"Gemini is unavailable right now ({last_error}). Please try again in a minute.")
-    text = extract_text(resp)
-    result = {"text": text, "model": model}
+        print(f"[nidan] AI unavailable: {last_error}", file=sys.stderr)
+        raise RuntimeError("The AI service is busy right now. Please try again in a minute.")
+    text = clean(extract_text(resp))
+    result = {"text": text}
     if req.get("schema"):
         try:
             result["json"] = parse_json(text)
         except json.JSONDecodeError:
-            raise RuntimeError("Gemini returned malformed JSON") from None
+            print(f"[nidan] malformed JSON from {model}", file=sys.stderr)
+            raise RuntimeError("The AI service returned an unreadable answer. Please try again.") from None
     return result
 
 
 # ------------------------------------------------------------------------------------ Gemini TTS
 _TTS_CACHE: dict[str, bytes] = {}  # kiosk prompts repeat constantly (per warm instance)
+
+
+def clean_pcm(pcm: bytes, rate: int) -> bytes:
+    """
+    The voice model sometimes adds a short burst after the last word (heard as a scratch) and a blip before
+    the first. Both are DC-offset noise: samples stuck on one side of zero, unlike speech. Drop such a burst
+    at either end, trim the silence around the speech, fade in/out and end on a short silence so playback
+    never stops on a click.
+    """
+    samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+    if len(samples) < rate // 10:
+        return samples.tobytes()
+    frame = rate // 50  # 20 ms
+    rms = [(sum(s * s for s in samples[i:i + frame]) / frame) ** 0.5 for i in range(0, len(samples) - frame + 1, frame)]
+    loud = max(rms) or 1
+    active = [r > loud * 0.03 for r in rms]
+    runs, start = [], None  # runs of active frames: [first, last]
+    for i, a in enumerate(active + [False]):
+        if a and start is None:
+            start = i
+        elif not a and start is not None:
+            runs.append([start, i - 1])
+            start = None
+
+    def is_burst(run):
+        seg = samples[run[0] * frame:(run[1] + 1) * frame]
+        mean_abs = sum(abs(s) for s in seg) / len(seg) or 1
+        return (run[1] - run[0] + 1) * 20 <= 400 and abs(sum(seg) / len(seg)) / mean_abs > 0.5
+
+    while len(runs) > 1 and is_burst(runs[-1]):
+        runs.pop()
+    while len(runs) > 1 and is_burst(runs[0]):
+        runs.pop(0)
+    if not runs:
+        return samples.tobytes()
+    pad = rate // 20  # keep 50 ms around the speech
+    out = samples[max(0, runs[0][0] * frame - pad):min(len(samples), (runs[-1][1] + 1) * frame + pad)]
+    fade_in, fade_out = min(len(out), rate // 100), min(len(out), rate * 3 // 100)
+    for i in range(fade_in):
+        out[i] = int(out[i] * i / fade_in)
+    for i in range(fade_out):
+        out[len(out) - 1 - i] = int(out[len(out) - 1 - i] * i / fade_out)
+    out.extend([0] * (rate * 12 // 100))  # 120 ms of silence at the end
+    return out.tobytes()
 
 
 def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
@@ -284,7 +348,7 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(rate)
-        w.writeframes(pcm)
+        w.writeframes(clean_pcm(pcm, rate))
     return buf.getvalue()
 
 
@@ -295,9 +359,11 @@ def synthesize(text: str) -> bytes:
         return _TTS_CACHE[text]
     models = tts_models()
     if not models:
-        raise RuntimeError("No Gemini TTS model is available for this API key")
+        raise RuntimeError("Voice is not available right now")
     body = {
-        "contents": [{"parts": [{"text": f"Read this slowly, warmly and clearly for an elderly patient in a hospital:\n{text}"}]}],
+        # Only the words to speak: a style instruction in front of them ("Read this slowly...") was sometimes
+        # spoken aloud as part of every prompt.
+        "contents": [{"parts": [{"text": text}]}],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
             "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": TTS_VOICE}}},
@@ -320,7 +386,8 @@ def synthesize(text: str) -> bytes:
                 break
         except (KeyError, IndexError, urllib.error.URLError, TimeoutError) as err:
             last_error = f"{model}: {err}"
-    raise RuntimeError(f"Gemini TTS unavailable ({last_error})")
+    print(f"[nidan] TTS unavailable: {last_error}", file=sys.stderr)
+    raise RuntimeError("Voice is not available right now")
 
 
 # -------------------------------------------------------------------- access gate + rate limiting
@@ -356,12 +423,10 @@ def api_get(path: str, headers) -> tuple[int, str, bytes]:
     if route_of(path) != "config":
         return 404, "application/json", b'{"error": "not found"}'
     cfg = {
-        "supabaseUrl": SUPABASE_URL,
-        "supabaseAnonKey": SUPABASE_ANON_KEY,
-        "supabaseError": SUPABASE_KEY_ERROR,
-        "geminiReady": bool(GEMINI_API_KEY),
-        "geminiModel": chat_models()[0] if GEMINI_API_KEY else "",
-        "ttsModel": (os.environ.get("GEMINI_TTS_MODEL", "").strip() or ("auto" if GEMINI_API_KEY else "")),
+        "dbUrl": SUPABASE_URL,
+        "dbKey": SUPABASE_ANON_KEY,
+        "dbError": SUPABASE_KEY_ERROR,
+        "aiReady": bool(GEMINI_API_KEY),
         "needsKey": bool(SITE_PASSWORD),
     }
     return 200, "application/json", json.dumps(cfg).encode()
@@ -369,10 +434,10 @@ def api_get(path: str, headers) -> tuple[int, str, bytes]:
 
 def api_post(path: str, raw: bytes, headers, budget: float | None = None) -> tuple[int, str, bytes]:
     route = route_of(path)
-    if route not in ("gemini", "tts"):
+    if route not in ("ai", "tts"):
         return 404, "application/json", b'{"error": "not found"}'
     if not GEMINI_API_KEY:
-        return 503, "application/json", json.dumps({"error": "GEMINI_API_KEY is not set"}).encode()
+        return 503, "application/json", json.dumps({"error": "The AI service is not configured."}).encode()
     blocked = gate(headers)
     if blocked:
         status, message = blocked
