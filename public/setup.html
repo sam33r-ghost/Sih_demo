@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Nidan · Setup check</title>
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <!-- Operator page, not linked from anywhere: checks the deployment before a demo. -->
+  <header class="topbar"><a class="logo" href="/"><span class="logo-mark">नि</span>Nidan</a><span class="sub">Setup check</span></header>
+  <main class="hero">
+    <div class="card setup-checks"><b>Setup check</b><ul id="checks"><li class="muted">Checking…</li></ul></div>
+  </main>
+  <script type="module">
+    import { getConfig, db } from '/js/core.js';
+    const checks = document.getElementById('checks');
+    const item = (ok, text) => `<li><span class="pill ${ok ? 'ok' : 'bad'}"><span class="dot"></span>${ok ? 'OK' : 'Fix'}</span> ${text}</li>`;
+    try {
+      const cfg = await getConfig();
+      const rows = [
+        item(cfg.aiReady, 'AI service key'),
+        item(!cfg.dbError && cfg.dbUrl && cfg.dbKey, cfg.dbError ? `Database key: ${cfg.dbError}` : 'Database URL and publishable key'),
+      ];
+      if (cfg.dbUrl && cfg.dbKey && !cfg.dbError) {
+        const sb = await db();
+        const v = await Promise.all([
+          sb.from('intakes').select('id, consent, summary_status').limit(1),
+          sb.from('medical_records').select('id').limit(1),
+          sb.from('patients').select('login_id').limit(1),
+          sb.rpc('patient_has_password', { p_patient: crypto.randomUUID() }),
+        ]);
+        const err = v.find((r) => r.error)?.error;
+        rows.push(item(!err, err ? `Database tables: re-run the schema file (${err.message})` : 'Database tables'));
+      }
+      rows.push(item(window.isSecureContext, 'Secure context for camera and microphone (localhost or HTTPS)'));
+      checks.innerHTML = rows.join('');
+    } catch (e) {
+      checks.innerHTML = item(false, `Server not reachable: ${e.message}`);
+    }
+  </script>
+</body>
+</html>

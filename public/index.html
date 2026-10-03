@@ -4,92 +4,63 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nidan · Patient Case-Taking</title>
-  <meta name="theme-color" content="#0f766e">
+  <meta name="theme-color" content="#0b3a75">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
   <header class="topbar">
     <a class="logo" href="/"><span class="logo-mark">नि</span>Nidan</a>
-    <span class="sub">SIH26047 · Team MaxTac</span>
+    <span class="sub">SIH26047 · Ministry of Ayush · Team MaxTac</span>
   </header>
   <main class="hero">
-    <p class="eyebrow">Patient case-taking software</p>
-    <h1>A 30-second case summary,<br>before the patient sits down. <em>Nidan.</em></h1>
-    <p class="lead">Patients check in with ABHA or their face, describe symptoms by voice in their own language, and scan old prescriptions. Doctors get a triaged, structured summary — allopathic or Ayurvedic.</p>
+    <p class="eyebrow">Ayurveda + modern medicine · patient case-taking</p>
+    <h1>The complete history, Ayurvedic and clinical,<br>before the patient sits down. <em>Nidan.</em></h1>
+    <p class="lead">Patients check in with their ABHA number in seconds, describe their problem by voice in their own language, answer an
+      Ayurvedic and clinical history by speaking or tapping, and scan old prescriptions. Doctors get a triaged, structured case
+      sheet with Dashavidha and Ashtavidha Pariksha, ready in 30 seconds.</p>
 
     <div class="portal-grid">
       <a class="card portal" href="/patient.html">
         <span class="emoji">🙋</span>
         <h2>Patient check-in</h2>
-        <p class="muted">Kiosk / phone PWA. Face ID, voice intake in 11 Indian languages, Dashavidha questions, prescription scanner.</p>
+        <p class="muted">Kiosk or phone. Speak or tap in 11 Indian languages, audio guide for every screen, Ayurvedic and clinical history, prescription scanner.</p>
         <span class="btn btn-primary" style="justify-self:start">Start check-in →</span>
       </a>
       <a class="card portal" href="/doctor.html">
         <span class="emoji">🩺</span>
         <h2>Doctor OPD console</h2>
-        <p class="muted">Live triage queue, standard-format case sheet the doctor can accept or amend, drug-interaction alerts, medical timeline, English/Hindi, push to HIS.</p>
+        <p class="muted">Live triage queue, standard case sheet with an Ayurvedic assessment, Ashtavidha examination form, drug-interaction alerts, English / Hindi.</p>
         <span class="btn" style="justify-self:start">Open console →</span>
       </a>
       <a class="card portal" href="/records.html">
         <span class="emoji">📁</span>
         <h2>My health record</h2>
-        <p class="muted">Patient dashboard: log in with ID + password or Face ID, see every visit and document on one timeline, upload reports, manage consent.</p>
+        <p class="muted">Every visit and report on one timeline, your Ayurveda profile (Prakriti, Agni), consent you can withdraw at any time.</p>
         <span class="btn" style="justify-self:start">Open my record →</span>
       </a>
     </div>
 
-    <div class="card setup-checks">
-      <b>System status</b>
-      <ul id="checks"><li class="muted">Checking…</li></ul>
-    </div>
-
     <div class="feature-list">
-      <div class="card feature"><b>🙂 Face ID fallback</b><span class="muted small">When Aadhaar FaceRD isn't available, face-api.js embeddings are matched in Postgres with pgvector.</span></div>
-      <div class="card feature"><b>🎙️ Voice-first intake</b><span class="muted small">Gemini transcribes, translates and structures what the patient says.</span></div>
-      <div class="card feature"><b>🚨 Real-time triage</b><span class="muted small">Rules + AI flag danger signs and push patients up the doctor's live queue.</span></div>
-      <div class="card feature"><b>🌿 Dashavidha Pariksha</b><span class="muted small">Deterministic Prakriti/Vikriti scoring with NAMASTE term suggestions.</span></div>
-      <div class="card feature"><b>📸 Prescription OCR</b><span class="muted small">Handwritten scripts and lab reports become medicines and lab values. Photos are never stored.</span></div>
-      <div class="card feature"><b>🔗 FHIR to HIS</b><span class="muted small">Signed-off cases become an ABDM-style OPConsultRecord bundle, pushed to the HIS outbox and linked to ABHA (with consent).</span></div>
-      <div class="card feature"><b>♿ Accessible by design</b><span class="muted small">Audio-guided mode (Gemini voices in every language), large text, high contrast, and every question answerable by voice or tap.</span></div>
-      <div class="card feature"><b>🪪 Card scan check-in</b><span class="muted small">Photo of an ABHA / Aadhaar card fills in the patient's details — only the last 4 Aadhaar digits are kept.</span></div>
-      <div class="card feature"><b>💊 Medication safety</b><span class="muted small">Drug interactions, duplicates and allergy conflicts across reported and scanned medicines are flagged for the doctor.</span></div>
+      <div class="card feature"><b>🌿 Ayurveda in every visit</b><span class="muted small">Every patient answers Agni, Koshtha, Nidra and Ahara-Vihara questions; Ayurveda visits add the full Dashavidha Pariksha with Prakriti and Vikriti.</span></div>
+      <div class="card feature"><b>🩺 Ashtavidha Pariksha</b><span class="muted small">Nadi, Mutra, Mala, Jihva, Shabda, Sparsha, Drik, Akriti and Samprapti recorded by the physician, alongside the patient's own answers.</span></div>
+      <div class="card feature"><b>📚 NAMASTE terms</b><span class="muted small">Ayurvedic findings mapped to National AYUSH Morbidity &amp; Standardized Terminologies, for the physician to confirm.</span></div>
+      <div class="card feature"><b>🎙️ Speak or tap</b><span class="muted small">Patients describe their problem in their own language; every question can be answered by voice or by touch.</span></div>
+      <div class="card feature"><b>♿ Built for everyone</b><span class="muted small">Audio guide, large text, high contrast, a Help button that calls staff, and number keys for keypad use.</span></div>
+      <div class="card feature"><b>🚨 Real-time triage</b><span class="muted small">Danger signs push the patient to the top of the doctor's live queue.</span></div>
+      <div class="card feature"><b>📸 Old prescriptions read</b><span class="muted small">Handwritten and printed prescriptions and lab reports become medicines and lab values on a dated timeline. Photos are never stored.</span></div>
+      <div class="card feature"><b>💊 Medication safety</b><span class="muted small">Interactions, duplicates and allergy conflicts across reported and scanned medicines are flagged for the doctor.</span></div>
+      <div class="card feature"><b>🔗 ABHA &amp; FHIR</b><span class="muted small">Signed-off visits become a standard OP consultation record for the hospital system, linked to ABHA with the patient's consent.</span></div>
     </div>
   </main>
-  <script type="module">
-    import { getConfig, db } from '/js/core.js';
-    const checks = document.getElementById('checks');
-    const item = (ok, text) => `<li><span class="pill ${ok ? 'ok' : 'bad'}"><span class="dot"></span>${ok ? 'OK' : 'Missing'}</span> ${text}</li>`;
-    try {
-      const cfg = await getConfig();
-      const rows = [
-        item(cfg.geminiReady, `Gemini API key <span class="muted small">(model: ${cfg.geminiModel})</span>`),
-        item(!!cfg.ttsModel, cfg.ttsModel ? `Gemini voice for audio guide <span class="muted small">(${cfg.ttsModel})</span>` : 'Gemini TTS model — audio guide will fall back to browser voices'),
-        item(cfg.supabaseUrl && cfg.supabaseAnonKey, cfg.supabaseError ? `Supabase key — ${cfg.supabaseError}` : 'Supabase URL + publishable (anon) key'),
-      ];
-      if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
-        const sb = await db();
-        // GET (not HEAD) so a missing table/column/function actually returns an error body.
-        const { error } = await sb.from('intakes').select('id').limit(1);
-        rows.push(item(!error, error ? `Database schema — run <code>supabase/schema.sql</code> (${error.message})` : 'Database schema'));
-        const v2 = await Promise.all([
-          sb.from('medical_records').select('id').limit(1),
-          sb.from('patients').select('login_id').limit(1),
-          sb.from('intakes').select('consent, summary_status').limit(1),
-          sb.rpc('patient_has_password', { p_patient: crypto.randomUUID() }),
-        ]);
-        const v2err = v2.find((r) => r.error)?.error;
-        rows.push(item(!v2err, v2err ? `Schema v2 (patient login, records vault, consent) — re-run <code>supabase/schema.sql</code> in the Supabase SQL editor (${v2err.message})` : 'Schema v2: patient login, records vault, consent, HIS outbox'));
-      }
-      rows.push(item(window.isSecureContext, 'Secure context for camera/mic (use localhost or HTTPS)'));
-      checks.innerHTML = rows.join('');
-    } catch (e) {
-      checks.innerHTML = item(false, `Server not reachable: ${e.message}. Run <code>python server.py</code>.`);
-    }
-  </script>
+  <footer class="site-footer">
+    <span>Nidan · prototype for Smart India Hackathon 2026</span>
+    <span>Problem statement SIH26047 (Ministry of Ayush · All India Institute of Ayurveda)</span>
+    <span>Not an official Government of India service</span>
+  </footer>
 </body>
 </html>

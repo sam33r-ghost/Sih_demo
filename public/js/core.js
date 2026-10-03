@@ -1,4 +1,4 @@
-// Shared runtime: config, Supabase client, Gemini proxy, small DOM helpers.
+// Shared runtime: config, database client, AI proxy, small DOM helpers.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
 
 const ACCESS_KEY = 'nidan_access_code';
@@ -29,35 +29,33 @@ let client;
 export async function db() {
   if (client) return client;
   const cfg = await getConfig();
-  if (cfg.supabaseError) throw new Error(`${cfg.supabaseError} Update .env and restart the server.`);
-  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
-    throw new Error('Supabase is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in .env and restart the server.');
-  }
-  client = createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { persistSession: false } });
+  if (cfg.dbError || !cfg.dbUrl || !cfg.dbKey) throw new Error('The service is not set up yet. Please contact the administrator.');
+  client = createClient(cfg.dbUrl, cfg.dbKey, { auth: { persistSession: false } });
   return client;
 }
 
-/** Throw on Supabase errors so callers can use plain try/catch. */
+/** Throw on database errors so callers can use plain try/catch. Messages stay free of internals. */
 export function must({ data, error }) {
   if (!error) return data;
-  const outdated = /schema cache|does not exist|column .* not found/i.test(error.message);
-  throw new Error(outdated
-    ? `Database needs updating — run supabase/schema.sql in the Supabase SQL editor. (${error.message})`
-    : error.message);
+  console.warn('database error', error);
+  if (/duplicate key|unique/i.test(error.message)) throw new Error(error.message.includes('abha') ? 'This ABHA number is already registered.' : 'This record already exists.');
+  if (/schema cache|does not exist|column .* not found/i.test(error.message)) throw new Error('The service needs an update. Please contact the administrator.');
+  if (/fetch|network/i.test(error.message)) throw new Error('No connection. Please check the network and try again.');
+  throw new Error('Something went wrong while saving. Please try again.');
 }
 
 /**
- * Call Gemini through the local proxy.
+ * Call the AI service through the server proxy (the key never reaches the browser).
  * parts: [{text}, {inline_data: {mime_type, data}}]; schema: OpenAPI-subset response schema.
  */
-export async function gemini({ system, parts, schema, temperature, fast = false }) {
-  const res = await apiFetch('/api/gemini', {
+export async function ai({ system, parts, schema, temperature, fast = false }) {
+  const res = await apiFetch('/api/ai', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ system, parts, schema, temperature, fast }),
   });
   const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error(data.error || `Gemini request failed (${res.status})`);
+  if (!res.ok) throw new Error(data.error || 'The AI service is not reachable. Please try again.');
   return schema ? data.json : data.text;
 }
 
@@ -117,7 +115,7 @@ export async function shrinkImage(file, maxSide = 1600) {
   };
 }
 
-/** YYYY-MM-DD or null — Gemini writes "Not legible" when it can't read a date. */
+/** YYYY-MM-DD or null — the AI writes "Not legible" when it can't read a date. */
 export const isoDateOrNull = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(s ?? '') && !Number.isNaN(Date.parse(s)) ? s : null);
 
 /** Accessibility preferences shared by the kiosk and the patient dashboard. */

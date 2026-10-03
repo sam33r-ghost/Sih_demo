@@ -128,7 +128,7 @@ alter table public.patients add column if not exists password_hash text;      --
 alter table public.patients add column if not exists aadhaar_last4 text;      -- full Aadhaar number is never stored
 alter table public.patients drop constraint if exists patients_auth_method_check;
 alter table public.patients add constraint patients_auth_method_check
-  check (auth_method in ('abha', 'aadhaar_face', 'face_id', 'card_scan', 'password'));
+  check (auth_method in ('abha', 'aadhaar_face', 'face_id', 'card_scan', 'password', 'demo'));
 
 alter table public.intakes add column if not exists consent             jsonb;
 alter table public.intakes add column if not exists summary_status      text not null default 'draft';

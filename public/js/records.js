@@ -1,14 +1,14 @@
-// Patient dashboard: personal login (ID + password or Face ID), chronological health timeline,
-// medical-records vault with Gemini digitisation, past visits, consent management, FHIR download.
+// Patient dashboard: personal login (ID + password), chronological health timeline,
+// medical-records vault with AI document reading, Ayurveda profile (Prakriti, Agni, physician examination),
+// past visits, consent management, FHIR download.
 import { $, h, db, must, toast, shrinkImage, blobToBase64, tokenLabel, isoDateOrNull, initA11y } from './core.js';
 import { extractDocument } from './ai.js';
-import { FaceScanner, loadFaceModels, toVectorLiteral, MATCH_THRESHOLD } from './face.js';
 import { buildFhirBundle, downloadJson } from './fhir.js';
 
 initA11y();
 const app = $('#app');
 const SESSION_KEY = 'nidan_patient';
-const SYSTEM_LABEL = { allopathic: 'Allopathic', ayurvedic: 'Ayurveda', integrative: 'Integrative' };
+const SYSTEM_LABEL = { allopathic: 'Modern medicine', ayurvedic: 'Ayurveda', integrative: 'Ayurveda + modern' };
 const STATUS_LABEL = { in_progress: 'Incomplete', waiting: 'Waiting', in_consultation: 'With doctor', completed: 'Completed' };
 
 let patient = null;
@@ -54,37 +54,8 @@ function screenLogin() {
       h('p', { class: 'muted' }, 'Your visits, prescriptions and reports in one place — share them with any doctor.'),
       id, pw,
       h('button', { class: 'btn btn-primary btn-lg', onclick: (e) => go(e.currentTarget) }, 'Log in'),
-      h('button', { class: 'btn', onclick: screenFaceLogin }, '🙂 Log in with Face ID'),
       h('p', { class: 'small muted' }, 'No login yet? Check in once at the ', h('a', { href: '/patient.html' }, 'Nidan kiosk'), ' and create a password on the last screen.'))));
   id.focus();
-}
-
-function screenFaceLogin() {
-  const video = h('video', { playsinline: true, muted: true });
-  const canvas = h('canvas');
-  const status = h('div', { class: 'status' }, 'Starting camera…');
-  const scanner = new FaceScanner(video, canvas);
-  const msg = { no_face: 'No face found — come closer', liveness: 'Please blink, or turn your head slightly', capturing: 'Hold still…', done: 'Checking…' };
-  app.replaceChildren(h('div', { class: 'login-wrap' }, h('div', { class: 'card card-pad stack' },
-    h('h2', {}, 'Face ID login'),
-    h('div', { class: 'camera', style: 'margin-top:0' }, video, canvas, h('div', { class: 'oval' }), status),
-    h('button', { class: 'btn', onclick: () => { scanner.stop(); screenLogin(); } }, '← Back'))));
-  (async () => {
-    try {
-      await Promise.all([scanner.start(), loadFaceModels()]);
-      const emb = await scanner.scan((s) => (status.textContent = msg[s] ?? s));
-      scanner.stop();
-      const sb = await db();
-      const rows = must(await sb.rpc('match_face', { query: toVectorLiteral(emb), max_distance: MATCH_THRESHOLD }));
-      if (!rows?.length) throw new Error('Face not recognised. Use your ID and password.');
-      const full = must(await sb.from('patients').select('id, full_name, age, gender, phone, abha_id, preferred_language, auth_method, login_id').eq('id', rows[0].id).single());
-      startSession(full);
-    } catch (e) {
-      if (e.message === 'Scan cancelled') return;
-      scanner.stop();
-      status.textContent = e.message;
-    }
-  })();
 }
 
 // ---- data ------------------------------------------------------------------------------------
@@ -99,7 +70,7 @@ async function load() {
     render();
   } catch (e) {
     app.replaceChildren(h('div', { class: 'case-empty' }, h('div', {}, h('p', {}, e.message),
-      h('p', { class: 'small muted' }, 'If this mentions medical_records or consent, re-run supabase/schema.sql.'))));
+      h('p', { class: 'small muted' }, 'Please try again in a moment.'))));
   }
 }
 
@@ -107,20 +78,25 @@ async function load() {
 function render() {
   const p = patient;
   const labs = records.flatMap((r) => r.extracted?.lab_results ?? []);
-  const tabs = [['timeline', '🕒 Timeline'], ['records', `📄 Records (${records.length})`], ['visits', `🩺 Visits (${visits.length})`], ['privacy', '🔒 Consent & login']];
-  const views = { timeline: viewTimeline, records: viewRecords, visits: viewVisits, privacy: viewPrivacy };
+  const tabs = [['timeline', '🕒 Timeline'], ['ayurveda', '🌿 Ayurveda'], ['records', `📄 Records (${records.length})`],
+    ['visits', `🩺 Visits (${visits.length})`], ['privacy', '🔒 Consent & login']];
+  const views = { timeline: viewTimeline, ayurveda: viewAyurveda, records: viewRecords, visits: viewVisits, privacy: viewPrivacy };
+  const prakriti = visits.find((v) => v.ayush?.prakriti)?.ayush.prakriti;
   app.replaceChildren(
     h('div', { class: 'dash-head card card-pad' },
       h('div', { class: 'avatar' }, (p.full_name ?? '?').trim()[0]?.toUpperCase()),
       h('div', { style: 'flex:1;min-width:200px' },
         h('h1', { style: 'font-size:24px' }, p.full_name),
-        h('p', { class: 'muted' }, [p.age != null && `${p.age} y`, p.gender, p.abha_id && `ABHA ${p.abha_id}`, p.login_id && `ID ${p.login_id}`].filter(Boolean).join(' · '))),
+        h('p', { class: 'muted' }, [p.age != null && `${p.age} y`, p.gender, p.abha_id && `ABHA ${p.abha_id}`, p.login_id && `ID ${p.login_id}`].filter(Boolean).join(' · ')),
+        prakriti && h('span', { class: 'ayush-badge', style: 'margin-top:6px' }, `🌿 Prakriti: ${prakriti.label}`)),
       h('div', { class: 'stats', style: 'min-width:260px' },
         h('div', { class: 'stat' }, h('b', {}, visits.length), h('span', {}, 'Visits')),
         h('div', { class: 'stat' }, h('b', {}, records.length), h('span', {}, 'Documents')),
         h('div', { class: 'stat red' }, h('b', {}, labs.filter((l) => l.flag === 'high' || l.flag === 'low').length), h('span', {}, 'Abnormal labs'))),
       h('a', { class: 'btn btn-primary', href: '/patient.html' }, '＋ New check-in')),
-    h('div', { class: 'tabs', style: 'margin-top:16px' }, tabs.map(([k, label]) => h('button', { class: k === tab ? 'on' : '', onclick: () => { tab = k; render(); } }, label))),
+    h('div', { class: 'tabs', role: 'tablist', style: 'margin-top:16px' }, tabs.map(([k, label]) => h('button', {
+      class: k === tab ? 'on' : '', role: 'tab', 'aria-selected': String(k === tab), onclick: () => { tab = k; render(); },
+    }, label))),
     h('div', { style: 'margin-top:16px' }, views[tab]()));
 }
 
@@ -163,7 +139,7 @@ function viewRecords() {
   return h('div', { class: 'stack' },
     h('div', { class: 'doc-drop' },
       h('b', {}, 'Add a prescription, lab report or discharge summary'),
-      h('p', { class: 'small muted' }, 'Gemini reads handwritten or printed documents in any Indian language and files them by date.'),
+      h('p', { class: 'small muted' }, 'Nidan reads handwritten or printed documents in Indian languages and files them by date.'),
       h('div', { class: 'row', style: 'justify-content:center' },
         h('button', { class: 'btn btn-primary', onclick: () => pick(true) }, '📷 Take photo'),
         h('button', { class: 'btn', onclick: () => pick(false) }, '📁 Upload file'))),
@@ -231,6 +207,42 @@ async function upload(files, list) {
   render();
 }
 
+const DOSHA_TEXT = {
+  Vata: 'light and quick. Warm food, a fixed routine and enough rest keep it balanced.',
+  Pitta: 'warm and sharp. Cooling food, regular meals and calm keep it balanced.',
+  Kapha: 'steady and strong. Light meals and daily activity keep it balanced.',
+};
+const EXAM_NAMES = { nadi: 'Nadi (pulse)', jihva: 'Jihva (tongue)', mala: 'Mala (stool)', mutra: 'Mutra (urine)', shabda: 'Shabda (voice)',
+  sparsha: 'Sparsha (touch)', drik: 'Drik (eyes)', akriti: 'Akriti (build)', sara: 'Sara' };
+
+/** The patient's Ayurveda profile: latest Prakriti and core assessment, and what their doctor examined. */
+function viewAyurveda() {
+  const withAy = visits.filter((v) => v.ayush);
+  if (!withAy.length) return empty('Your Ayurveda profile appears here after your first check-in.');
+  const latest = withAy[0].ayush;
+  const prak = withAy.find((v) => v.ayush.prakriti)?.ayush.prakriti;
+  const colors = { v: '#6d8fd6', p: '#e0833b', k: '#4f9d6b' };
+  const rows = [['Digestion (Agni)', latest.agni], ['Bowels (Koshtha)', latest.koshtha], ['Sleep (Nidra)', latest.nidra],
+    ['Urine (Mutra)', latest.mutra], ['Current imbalance (Vikriti)', latest.vikriti && `${latest.vikriti.label}`]].filter(([, v]) => v);
+  const exams = withAy.filter((v) => v.ayush.exam && Object.keys(v.ayush.exam).length);
+  return h('div', { class: 'case-grid', style: 'margin-top:0' },
+    h('div', { class: 'card panel' }, h('h3', {}, '🌿 My body type (Prakriti)'),
+      prak ? h('div', { class: 'stack', style: 'gap:10px' },
+        h('b', { style: 'font-size:22px' }, prak.label),
+        h('div', { class: 'bars' }, ['v', 'p', 'k'].map((d) => h('div', { class: 'bar' }, h('span', {}, { v: 'Vata', p: 'Pitta', k: 'Kapha' }[d]),
+          h('div', { class: 'track' }, h('div', { class: 'fill', style: `width:${prak.pct[d]}%;background:${colors[d]}` })), h('span', {}, `${prak.pct[d]}%`)))),
+        h('div', { class: 'stack', style: 'gap:4px' }, prak.label.split('-').map((d) => h('p', { class: 'small' }, h('b', {}, `${d}: `), DOSHA_TEXT[d])))) :
+        h('p', { class: 'muted small' }, 'Choose "Ayurveda" at your next check-in to find out your Prakriti.')),
+    h('div', { class: 'card panel' }, h('h3', {}, `Latest check-in · ${fmtDate(withAy[0].created_at)}`),
+      rows.length ? h('dl', { class: 'ayur-list' }, rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])) : h('p', { class: 'muted small' }, '—')),
+    h('div', { class: 'card panel wide' }, h('h3', {}, '🩺 Examinations by your Ayurveda doctor'),
+      exams.length ? h('div', { class: 'stack' }, exams.map((v) => h('div', {},
+        h('b', { class: 'small' }, `${fmtDate(v.created_at)}${v.ayush.exam_by ? ` · ${v.ayush.exam_by}` : ''}`),
+        h('p', { class: 'small' }, Object.entries(EXAM_NAMES).filter(([k]) => v.ayush.exam[k]).map(([k, n]) => `${n}: ${v.ayush.exam[k]}`).join(' · '))))) :
+        h('p', { class: 'muted small' }, 'No examination recorded yet.')),
+    h('p', { class: 'small muted wide', style: 'grid-column:1/-1' }, 'This is a summary of what you told us and what your doctor recorded. Follow your doctor’s advice for diet and treatment.'));
+}
+
 function viewVisits() {
   if (!visits.length) return empty('No visits yet.');
   return h('div', { class: 'stack' }, visits.map((v) => {
@@ -244,6 +256,8 @@ function viewVisits() {
           onclick: () => downloadJson(buildFhirBundle(patient, v), `my-visit-${v.created_at.slice(0, 10)}-fhir.json`),
         }, '⬇ Download (FHIR)')),
       h('p', {}, h('b', {}, 'What you told us: '), s.chief_complaint ?? v.transcript_english ?? '—'),
+      v.ayush && h('p', { class: 'small' }, h('b', {}, '🌿 Ayurveda: '),
+        [v.ayush.prakriti && `Prakriti ${v.ayush.prakriti.label}`, v.ayush.agni, v.ayush.koshtha].filter(Boolean).join(' · ') || 'Assessed'),
       s.patient_recap && h('p', { class: 'small muted', style: 'white-space:pre-line' }, s.patient_recap),
       v.final_diagnosis && h('p', {}, h('b', {}, 'Doctor’s diagnosis: '), v.final_diagnosis),
       v.signed_off_by && h('p', { class: 'small muted' }, `Seen by ${v.signed_off_by} on ${fmtDate(v.signed_off_at)}`));

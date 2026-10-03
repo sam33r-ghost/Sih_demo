@@ -1,21 +1,22 @@
 // Patient check-in — the SIH26047 end-to-end journey:
-// 1 Identify   language -> ABHA number / ABHA-Aadhaar card scan / Aadhaar face (-> Face ID fallback) / ID + password
+// 1 Identify   language -> ABHA number / Aadhaar face authentication (UIDAI FaceRD, demo) / quick demo login / ID + password
 //              -> audio-guided granular consent
 // 2 Converse   voice / tap / type complaint -> deterministic history engine (SOCRATES, ROS, past, drug, family,
-//              personal, Dashavidha + Ahara-Vihara) -> Gemini adaptive follow-ups. Every question can be answered by
-//              speaking OR tapping. Red flags escalate the doctor's live queue immediately.
-// 3 Scan       prescriptions, lab reports, discharge summaries -> Gemini OCR -> health-record vault (with consent)
-// 4 Summarize  Gemini case summary -> patient confirms a recap in their own language (audio) -> doctor queue
+//              personal, Ayurvedic core for everyone + full Dashavidha for Ayurveda visits) -> AI adaptive follow-ups.
+//              Every question can be answered by speaking OR tapping. Red flags escalate the doctor's live queue.
+// 3 Scan       prescriptions, lab reports, discharge summaries -> AI document reading -> health-record vault (with consent)
+// 4 Summarize  AI case summary -> patient confirms a recap in their own language (audio) + sees their Ayurveda
+//              snapshot (Prakriti, Agni) -> doctor queue
 import { $, $$, h, db, must, toast, shrinkImage, blobToBase64, tokenLabel, LANGUAGES, isoDateOrNull, initA11y } from './core.js';
-import { FaceScanner, loadFaceModels, probeAadhaarFaceRD, toVectorLiteral, MATCH_THRESHOLD } from './face.js';
+import { FaceScanner, loadFaceModels, toVectorLiteral, MATCH_THRESHOLD } from './face.js';
 import { VoiceRecorder, speak, stopSpeaking, prefetchSpeech } from './audio.js';
 import {
   SYMPTOMS, nextQuestion, progress, syncSymptomKeys, questionStrings, sectionOf,
-  ruleTriage, worstLevel, computeAyush, answersForDoctor, optionLabel,
+  ruleTriage, worstLevel, computeAyush, answersForDoctor, optionLabel, DASHA_LABEL,
 } from './questions.js';
 import {
   analyzeComplaint, transcribeAnswer, translateStrings, extractDocument, generateSummary, buildCaseContext,
-  matchSpokenAnswer, generateFollowUps, readIdCard,
+  matchSpokenAnswer, generateFollowUps,
 } from './ai.js';
 
 const PATIENT_COLS = 'id, full_name, age, gender, phone, abha_id, preferred_language, auth_method, login_id';
@@ -27,28 +28,20 @@ const UI = {
   id_title: 'How would you like to check in?',
   id_sub: 'No OTP or paperwork needed.',
   abha: 'ABHA number', abha_desc: 'Type your Ayushman Bharat Health Account number',
-  scan_card: 'Scan ABHA / Aadhaar card', scan_card_desc: 'Show your card to the camera — no typing',
   aadhaar_face: 'Aadhaar face authentication', aadhaar_face_desc: 'Verify with a quick face scan (UIDAI FaceRD)',
-  face_id: 'Nidan Face ID', face_id_desc: 'For patients without ABHA or a linked mobile number',
+  aadhaar_probe: 'Connecting to UIDAI FaceRD…',
+  face_title: 'Aadhaar face authentication', face_sub: 'Look at the camera and keep your face inside the oval, in good light.',
+  face_loading: 'Starting camera…', face_no_face: 'No face found — come a little closer',
+  face_liveness: 'Please blink, or turn your head slightly', face_capturing: 'Hold still and look straight at the camera',
+  face_done: 'Face captured ✓', face_matching: 'Verifying…', camera_denied: 'Camera permission is needed for face authentication.',
+  face_demo_note: 'Demo mode: the face is verified within Nidan. Live UIDAI verification needs a licensed Aadhaar authentication agency.',
+  demo_login: 'Quick demo login', demo_login_desc: 'Just enter your name, age and gender to start',
+  demo_title: 'Quick demo login', demo_sub: 'Enter a few details and you will be checked in straight away.',
   password_login: 'Patient ID & password', password_login_desc: 'If you created a Nidan login before',
   abha_title: 'Enter your ABHA number',
   abha_hint: '14-digit number on your ABHA card, or your ABHA address (name@abdm)',
   continue: 'Continue', back: 'Back', skip: 'Skip', next: 'Next', retry: 'Try again',
-  reading_card: 'Reading your card…',
-  card_unreadable: 'Could not read the card. Please try again in good light, or type your ABHA number.',
-  card_read: 'Card read — please check your details',
   login_id: 'Patient ID, ABHA or mobile number', password: 'Password', login: 'Log in', login_failed: 'Wrong ID or password',
-  aadhaar_probe: 'Connecting to UIDAI FaceRD…',
-  aadhaar_unavailable: 'Aadhaar face authentication is not available on this device. Switching to Nidan Face ID.',
-  face_title: 'Look at the camera',
-  face_sub: 'Keep your face inside the oval, in good light.',
-  face_loading: 'Starting camera…',
-  face_no_face: 'No face found — come a little closer',
-  face_liveness: 'Please blink, or turn your head slightly',
-  face_capturing: 'Hold still and look straight at the camera',
-  face_done: 'Face captured ✓',
-  face_matching: 'Checking our records…',
-  camera_denied: 'Camera permission is needed for Face ID.',
   is_this_you: 'Is this you?', yes_me: 'Yes, that’s me', not_me: 'No, not me',
   reg_title: 'Tell us about yourself', reg_sub: 'We could not find your record. This takes 30 seconds.',
   name: 'Full name', age: 'Age', gender: 'Gender', male: 'Male', female: 'Female', other: 'Other',
@@ -62,10 +55,11 @@ const UI = {
   consent_abha: 'Link this visit to my ABHA health record',
   required: 'Required', optional: 'Optional', agree: 'I agree, continue', decline: 'I do not agree',
   consent_declined: 'Without permission we cannot record your history. Please visit the registration counter.',
-  system_title: 'Which doctor are you here to see?',
-  allopathic: 'Allopathic', allopathic_desc: 'General medicine (MBBS)',
-  ayurvedic: 'Ayurveda', ayurvedic_desc: 'AYUSH, with Dashavidha Pariksha',
-  integrative: 'Both', integrative_desc: 'Integrated care',
+  system_title: 'Which treatment would you like today?',
+  system_sub: 'Every visit includes a short Ayurveda check of your digestion, sleep and daily routine.',
+  ayurvedic: 'Ayurveda', ayurvedic_desc: 'Full Ayurvedic assessment (Dashavidha Pariksha)',
+  integrative: 'Ayurveda + modern medicine', integrative_desc: 'Integrated care, both together',
+  allopathic: 'Modern medicine', allopathic_desc: 'Allopathy (MBBS doctor)',
   auto: 'Not sure', auto_desc: 'Nidan will suggest after hearing you',
   complaint_title: 'What is troubling you today?',
   complaint_sub: 'Speak in your own language. Tell us what you feel, since when, and what makes it better or worse.',
@@ -73,6 +67,7 @@ const UI = {
   tap_to_speak: 'Tap the mic and start speaking', recording: 'Listening… tap again to stop',
   tap_hint: 'Tap everything you are feeling', type_hint: 'Describe your problem…',
   mic_needed: 'Microphone permission is needed.', too_short: 'Too short — please speak a little longer',
+  no_speech: 'We could not hear you. Please speak a little louder and closer to the screen, or tap your symptoms instead.',
   analysing: 'Understanding your symptoms…',
   review_title: 'Did we understand you correctly?', you_said: 'You said',
   looks_right: 'Yes, that’s right', record_again: 'Say it again',
@@ -106,6 +101,17 @@ const UI = {
   open_records: 'Open my health record', new_checkin: 'Start new check-in',
   session_cleared: 'For your privacy, this screen clears itself and your session data has been removed.',
   error_generic: 'Something went wrong. Please try again.',
+  step_1: 'Language', step_2: 'Check-in', step_3: 'Your problem', step_4: 'Questions', step_5: 'Reports', step_6: 'Finish',
+  step_of: 'Step', help: 'Help', help_title: 'Help is on the way',
+  help_body: 'A staff member has been called and will come to you. Please stay here. You can also ask at the counter.',
+  close: 'Close', idle_title: 'Are you still there?',
+  idle_body: 'For your privacy, this screen will restart soon. Tap the button below to continue.', still_here: 'Yes, continue',
+  keys_hint: 'Tip: press the number keys to choose, Enter to continue.',
+  ayur_snapshot: 'Your Ayurveda snapshot', ayur_note: 'Your doctor will explain this and guide your diet and routine.',
+  prakriti_title: 'Body type (Prakriti)', agni_title: 'Digestion (Agni)', nidra_title: 'Sleep (Nidra)', koshtha_title: 'Bowels (Koshtha)',
+  dosha_v: 'Vata: light and quick. Warm food, fixed routine and enough rest keep it balanced.',
+  dosha_p: 'Pitta: warm and sharp. Cooling food, regular meals and calm keep it balanced.',
+  dosha_k: 'Kapha: steady and strong. Light meals and daily activity keep it balanced.',
 };
 const QSTR = questionStrings();
 
@@ -129,7 +135,7 @@ const bcp = () => LANGUAGES.find((l) => l.code === st.lang)?.bcp ?? 'en-IN';
 // ---- accessibility: audio guide, large text, high contrast ---------------------------------------
 const a11y = initA11y({ onChange: (k, on) => { if (k === 'guide') on ? replayGuide() : stopSpeaking(); } });
 let lastGuide = '';
-/** Audio-guided mode reads each screen aloud (Gemini TTS) for visually impaired / low-literacy patients. */
+/** Audio-guided mode reads each screen aloud for visually impaired / low-literacy patients. */
 function guide(text) {
   lastGuide = text;
   if (a11y.guide && text) speak(text, bcp());
@@ -144,9 +150,19 @@ function show(step, ...nodes) {
   cleanup?.();
   cleanup = null;
   stopSpeaking();
-  $$('#steps span').forEach((s, i) => s.classList.toggle('on', i <= step));
+  $$('#steps li').forEach((li, i) => {
+    li.classList.toggle('on', i <= step);
+    li.classList.toggle('now', i === step);
+    li.querySelector('span').textContent = t(`step_${i + 1}`);
+    if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+  });
   app.replaceChildren(h('div', { class: 'screen' }, ...nodes));
   window.scrollTo(0, 0);
+  $('#help-btn span').textContent = t('help');
+  // Screen readers: announce the step and move focus to the new heading.
+  $('#sr-status').textContent = `${t('step_of')} ${step + 1} / 6: ${t(`step_${step + 1}`)}`;
+  const heading = app.querySelector('.screen-title');
+  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 const loading = (step, msg) => { show(step, h('div', { class: 'loading', role: 'status' }, h('div', { class: 'spinner' }), msg)); guide(msg); };
 const title = (text, sub) => [h('h1', { class: 'screen-title' }, text), sub && h('p', { class: 'screen-sub' }, sub)];
@@ -191,7 +207,7 @@ async function chooseLanguage(code) {
   const lb = $('#lang-btn');
   lb.hidden = false;
   lb.querySelector('span').textContent = LANGUAGES.find((l) => l.code === code).native;
-  loadFaceModels().catch(() => {}); // warm up while the patient reads
+  loadFaceModels().catch(() => {}); // warm up the face models while the patient reads
   if (code !== 'en') {
     loading(0, UI.preparing);
     st.qtReady = translateStrings(QSTR, code, 'q2').then((r) => (st.QT = r)).catch(() => QSTR);
@@ -207,12 +223,11 @@ function screenIdentify() {
   show(1, ...title(t('id_title'), t('id_sub')),
     h('div', { class: 'auth-grid' },
       card('🪪', t('abha'), t('abha_desc'), screenAbha),
-      card('📷', t('scan_card'), t('scan_card_desc'), screenCardScan),
-      card('🔐', t('aadhaar_face'), t('aadhaar_face_desc'), () => screenFace('aadhaar')),
-      card('🙂', t('face_id'), t('face_id_desc'), () => screenFace('face')),
+      card('🔐', t('aadhaar_face'), t('aadhaar_face_desc'), screenFace),
+      card('👤', t('demo_login'), t('demo_login_desc'), () => { st.authMethod = 'demo'; screenRegister({}, { demo: true }); }),
       card('🔑', t('password_login'), t('password_login_desc'), screenPasswordLogin)),
     h('div', { class: 'q-nav' }, backBtn(screenLanguage)));
-  guide(`${t('id_title')} 1: ${t('abha')}. 2: ${t('scan_card')}. 3: ${t('aadhaar_face')}. 4: ${t('face_id')}. 5: ${t('password_login')}.`);
+  guide(`${t('id_title')} 1: ${t('abha')}. 2: ${t('aadhaar_face')}. 3: ${t('demo_login')}. 4: ${t('password_login')}.`);
 }
 
 function normaliseAbha(v) {
@@ -249,46 +264,6 @@ function screenAbha() {
   guide(`${t('abha_title')}. ${t('abha_hint')}`);
 }
 
-/** ABHA / Aadhaar / PM-JAY card photo -> Gemini reads it -> find or pre-fill the patient. */
-function screenCardScan() {
-  const onFiles = async ([file]) => {
-    if (!file) return;
-    loading(1, t('reading_card'));
-    try {
-      const card = await readIdCard(await shrinkImage(file, 1400));
-      if (card.card_type === 'unreadable' || (!card.name && !card.abha_number && !card.abha_address)) throw new Error(t('card_unreadable'));
-      st.authMethod = 'card_scan';
-      const abha = normaliseAbha(card.abha_number) ?? normaliseAbha(card.abha_address);
-      const prefill = {
-        abha_id: abha,
-        full_name: card.name || '',
-        age: card.year_of_birth > 1900 ? new Date().getFullYear() - card.year_of_birth : null,
-        gender: ['male', 'female', 'other'].includes(card.gender) ? card.gender : null,
-        phone: card.mobile || '',
-        aadhaar_last4: card.aadhaar_last4 || null,
-      };
-      const sb = await db();
-      let found = abha ? await findByAbha(abha) : null;
-      if (!found && prefill.aadhaar_last4 && prefill.full_name) {
-        found = must(await sb.from('patients').select(PATIENT_COLS)
-          .eq('aadhaar_last4', prefill.aadhaar_last4).ilike('full_name', prefill.full_name).limit(1).maybeSingle());
-      }
-      toast(`✓ ${card.card_type.toUpperCase()} · ${t('card_read')}`, 'ok');
-      if (found) screenConfirm(found);
-      else screenRegister(prefill);
-    } catch (e) { fail(e, screenCardScan); }
-  };
-  show(1, ...title(t('scan_card'), t('scan_card_desc')),
-    h('div', { class: 'doc-drop', style: 'margin-top:18px' },
-      h('div', { style: 'font-size:52px' }, '🪪'),
-      h('p', { class: 'muted small' }, 'ABHA card · Aadhaar card · PM-JAY card. Only the last 4 digits of Aadhaar are kept.'),
-      h('div', { class: 'row', style: 'justify-content:center' },
-        h('button', { class: 'btn btn-primary btn-lg', onclick: () => pickFile({ capture: true, accept: 'image/*' }, onFiles) }, `📷 ${t('take_photo')}`),
-        h('button', { class: 'btn', onclick: () => pickFile({ accept: 'image/*' }, onFiles) }, `📁 ${t('upload')}`))),
-    h('div', { class: 'q-nav' }, backBtn(screenIdentify)));
-  guide(`${t('scan_card')}. ${t('scan_card_desc')}`);
-}
-
 function screenPasswordLogin() {
   const id = h('input', { class: 'input', autocomplete: 'username', placeholder: 'e.g. 9876543210' });
   const pw = h('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
@@ -312,29 +287,26 @@ function screenPasswordLogin() {
   guide(`${t('password_login')}. ${t('login_id')}`);
 }
 
-async function screenFace(mode) {
-  if (mode === 'aadhaar') {
-    loading(1, t('aadhaar_probe'));
-    const res = await probeAadhaarFaceRD();
-    if (!res.available) toast(t('aadhaar_unavailable'), 'info', 5000);
-  }
-  st.authMethod = 'face_id';
-
+/** Aadhaar face authentication (UIDAI FaceRD), demo: on-device face scan with liveness, matched in the database. */
+async function screenFace() {
+  loading(1, t('aadhaar_probe'));
+  await new Promise((r) => setTimeout(r, 900));
+  st.authMethod = 'aadhaar_face';
   const video = h('video', { playsinline: true, muted: true });
   const canvas = h('canvas');
   const status = h('div', { class: 'status', role: 'status' }, t('face_loading'));
   const scanner = new FaceScanner(video, canvas);
   show(1, ...title(t('face_title'), t('face_sub')),
     h('div', { class: 'camera' }, video, canvas, h('div', { class: 'oval' }), status),
-    h('div', { class: 'q-nav' }, backBtn(screenIdentify),
-      h('span', { class: 'small muted' }, mode === 'aadhaar' ? 'Fallback: Aadhaar FaceRD unavailable' : '')));
+    h('p', { class: 'small muted', style: 'margin-top:8px' }, t('face_demo_note')),
+    h('div', { class: 'q-nav' }, backBtn(screenIdentify)));
   cleanup = () => scanner.stop();
-  guide(`${mode === 'aadhaar' ? t('aadhaar_unavailable') + ' ' : ''}${t('face_title')}. ${t('face_sub')}`);
+  guide(`${t('face_title')}. ${t('face_sub')}`);
 
   try {
     await Promise.all([scanner.start(), loadFaceModels()]);
   } catch (e) {
-    status.textContent = e.name === 'NotAllowedError' ? t('camera_denied') : e.message;
+    status.textContent = e.name === 'NotAllowedError' ? t('camera_denied') : t('error_generic');
     return;
   }
   let lastStatus = '';
@@ -354,7 +326,7 @@ async function screenFace(mode) {
   } catch (e) {
     if (e.message === 'Scan cancelled') return;
     status.textContent = e.message;
-    app.querySelector('.q-nav').append(h('button', { class: 'btn btn-primary', onclick: () => screenFace('face') }, t('retry')));
+    app.querySelector('.q-nav').append(h('button', { class: 'btn btn-primary', onclick: screenFace }, t('retry')));
   }
 }
 
@@ -363,15 +335,14 @@ function screenConfirm(p) {
     h('div', { class: 'card card-pad center stack', style: 'margin-top:18px' },
       h('div', { style: 'font-size:54px' }, '🙏'),
       h('h2', { style: 'font-size:28px' }, p.full_name),
-      h('p', { class: 'muted' }, [p.age && `${p.age} y`, p.gender, p.abha_id && `ABHA ${p.abha_id}`].filter(Boolean).join(' · ')),
-      p.distance != null && h('p', { class: 'small muted' }, `Face match confidence ${Math.round((1 - p.distance) * 100)}%`)),
+      h('p', { class: 'muted' }, [p.age && `${p.age} y`, p.gender, p.abha_id && `ABHA ${p.abha_id}`].filter(Boolean).join(' · '))),
     h('div', { class: 'q-nav' },
       h('button', { class: 'btn', onclick: () => screenRegister(st.authMethod === 'abha' ? { abha_id: p.abha_id } : {}) }, t('not_me')),
       h('button', { class: 'btn btn-primary btn-lg', onclick: () => loggedIn(p) }, t('yes_me'))));
   guide(`${t('is_this_you')} ${p.full_name}`);
 }
 
-function screenRegister(prefill) {
+function screenRegister(prefill, { demo = false } = {}) {
   const f = {
     name: h('input', { class: 'input', autocomplete: 'name', value: prefill.full_name ?? '' }),
     age: h('input', { class: 'input', type: 'number', min: 0, max: 120, inputmode: 'numeric', value: prefill.age ?? '' }),
@@ -397,12 +368,18 @@ function screenRegister(prefill) {
       abha_id: abha,
       aadhaar_last4: prefill.aadhaar_last4 ?? null,
       preferred_language: st.lang,
-      auth_method: st.authMethod ?? 'face_id',
-      face_embedding: st.embedding ? toVectorLiteral(st.embedding) : null,
+      auth_method: st.authMethod ?? 'abha',
+      face_embedding: st.embedding ? toVectorLiteral(st.embedding) : null, // stored server-side, never readable by clients
     };
     try {
       const sb = await db();
-      must(await sb.from('patients').insert(row)); // no RETURNING: the embedding column is not client-readable
+      let res = await sb.from('patients').insert(row); // no RETURNING: some columns are not client-readable
+      if (res.error?.code === '23514' && row.auth_method === 'demo') {
+        // Database created before 'demo' was an allowed login method: store it as a typed-in (password-type) login.
+        row.auth_method = 'password';
+        res = await sb.from('patients').insert(row);
+      }
+      must(res);
       delete row.face_embedding;
       loggedIn(row);
     } catch (e) {
@@ -411,18 +388,17 @@ function screenRegister(prefill) {
     }
   };
 
-  show(1, ...title(t('reg_title'), prefill.full_name ? t('card_read') : t('reg_sub')),
+  show(1, ...(demo ? title(t('demo_title'), t('demo_sub')) : title(t('reg_title'), t('reg_sub'))),
     h('div', { class: 'card card-pad stack', style: 'margin-top:18px' },
       h('label', { class: 'field' }, t('name'), f.name),
       h('div', { class: 'grid-2' }, h('label', { class: 'field' }, t('age'), f.age), h('label', { class: 'field' }, t('phone'), f.phone)),
       h('div', { class: 'field' }, t('gender'), h('div', { class: 'choice-grid', style: 'margin-top:0;grid-template-columns:repeat(3,1fr)' }, gBtns)),
-      h('label', { class: 'field' }, t('abha_optional'), f.abha),
-      prefill.aadhaar_last4 && h('p', { class: 'small muted' }, `🔒 Aadhaar XXXX-XXXX-${prefill.aadhaar_last4} (only last 4 digits kept)`),
-      st.embedding && h('p', { class: 'small muted' }, '🔒 Your face template is saved securely so you can check in with just your face next time.')),
+      !demo && h('label', { class: 'field' }, t('abha_optional'), f.abha),
+      !demo && st.embedding && h('p', { class: 'small muted' }, '🔒 Your face template is saved securely so you can check in with just your face next time.')),
     h('div', { class: 'q-nav' }, backBtn(screenIdentify),
       h('button', { class: 'btn btn-primary btn-lg', onclick: (e) => save(e.currentTarget) }, t('continue'))));
   if (!prefill.full_name) f.name.focus();
-  guide(`${t('reg_title')}. ${t('name')}, ${t('age')}, ${t('gender')}.`);
+  guide(`${demo ? t('demo_title') : t('reg_title')}. ${t('name')}, ${t('age')}, ${t('gender')}.`);
 }
 
 function loggedIn(p) {
@@ -463,12 +439,12 @@ function screenConsent() {
 
 // ---- 3. System + complaint ---------------------------------------------------------------------
 function screenSystem() {
-  const opt = (key, ico) => h('button', { class: 'choice', onclick: () => { st.system = key; screenComplaint(); } },
-    h('span', { class: 'emoji' }, ico), t(key), h('small', {}, t(`${key}_desc`)));
-  show(2, ...title(t('system_title')),
-    h('div', { class: 'choice-grid', style: 'grid-template-columns:repeat(auto-fill,minmax(160px,1fr))' },
-      opt('allopathic', '🩺'), opt('ayurvedic', '🌿'), opt('integrative', '🤝'), opt('auto', '🤔')));
-  guide(`${t('system_title')} 1: ${t('allopathic')}. 2: ${t('ayurvedic')}. 3: ${t('integrative')}. 4: ${t('auto')}.`);
+  const keys = [['ayurvedic', '🌿'], ['integrative', '🤝'], ['allopathic', '🩺'], ['auto', '🤔']];
+  const opt = ([key, ico], i) => h('button', { class: 'choice option-system', onclick: () => { st.system = key; screenComplaint(); } },
+    h('span', { class: 'opt-no' }, i + 1), h('span', { class: 'emoji' }, ico),
+    h('span', { class: 'opt-text' }, h('b', {}, t(key)), h('small', {}, t(`${key}_desc`))));
+  show(2, ...title(t('system_title'), t('system_sub')), h('div', { class: 'option-list' }, keys.map(opt)));
+  guide(`${t('system_title')} ${t('system_sub')} ${keys.map(([k], i) => `${i + 1}: ${t(k)}`).join('. ')}.`);
 }
 
 function screenComplaint(tab = 'speak') {
@@ -495,6 +471,7 @@ function screenComplaint(tab = 'speak') {
         let audio;
         try { audio = await rec.stop(); } catch (e) { fail(e); return screenComplaint('speak'); }
         if (audio.seconds < 1.2) { toast(t('too_short'), 'error'); return screenComplaint('speak'); }
+        if (audio.speechSeconds < 0.6) { toast(t('no_speech'), 'error', 6000); guide(t('no_speech')); return screenComplaint('speak'); }
         runAnalysis({ audio, mode: 'voice' });
       }
     };
@@ -538,6 +515,12 @@ async function runAnalysis({ audio, mode }) {
       text: mode === 'text' ? st.typedText : '',
       tapped: [...st.tapped].map((k) => SYMPTOMS.find((s) => s.key === k).label),
     });
+    // Never accept a complaint the patient did not give: silent / noise-only audio comes back with heard_speech=false.
+    if (audio && (c.heard_speech === false || !c.transcript_original?.trim())) {
+      toast(t('no_speech'), 'error', 6000);
+      guide(t('no_speech'));
+      return screenComplaint('speak');
+    }
     st.complaint = c;
     st.inputMode = mode;
     if (st.system === 'auto') { st.system = c.suggested_system; st.systemSuggested = true; }
@@ -552,10 +535,10 @@ async function runAnalysis({ audio, mode }) {
   } catch (e) { fail(e, () => screenComplaint(mode === 'voice' ? 'speak' : mode === 'icons' ? 'tap' : 'type')); }
 }
 
-/** Merge rule-based and Gemini triage; push to Supabase so the doctor's queue updates live. */
+/** Merge rule-based and AI triage; save so the doctor's queue updates live. */
 function recomputeTriage() {
   const rules = ruleTriage(st.engine, st.complaint?.transcript_english ?? '');
-  const aiFlags = (st.complaint?.red_flags ?? []).map((f) => ({ flag: f, level: st.complaint.triage_level === 'red' ? 'red' : 'amber', source: 'gemini' }));
+  const aiFlags = (st.complaint?.red_flags ?? []).map((f) => ({ flag: f, level: st.complaint.triage_level === 'red' ? 'red' : 'amber', source: 'ai' }));
   const level = worstLevel(rules.level, st.complaint?.triage_level);
   const before = st.triage.level;
   st.triage = { level, flags: [...rules.flags, ...aiFlags] };
@@ -593,7 +576,7 @@ function urgentBanner() {
 function screenReview() {
   const c = st.complaint;
   const sysSel = h('select', { class: 'input', style: 'width:auto;padding:6px 10px;font-size:14px' },
-    ['allopathic', 'ayurvedic', 'integrative'].map((k) => h('option', { value: k, selected: k === st.system }, t(k))));
+    ['ayurvedic', 'integrative', 'allopathic'].map((k) => h('option', { value: k, selected: k === st.system }, t(k))));
   sysSel.onchange = () => { st.system = st.engine.system = sysSel.value; st.systemSuggested = false; };
   show(2, urgentBanner(), ...title(t('review_title')),
     h('div', { class: 'echo stack', style: 'margin-top:18px' },
@@ -611,7 +594,7 @@ function screenReview() {
 
 // ---- 4. History interview: every question answerable by tap OR voice ---------------------------
 
-/** Record a spoken answer; Gemini maps it onto the question's fixed options. */
+/** Record a spoken answer; the AI maps it onto the question's fixed options. */
 function voiceAnswerButton(question, onMatched) {
   const btn = h('button', { class: 'btn voice-btn' }, `🎙️ ${t('speak_answer')}`);
   const rec = new VoiceRecorder({ maxSeconds: 20, onAutoStop: () => btn.click() });
@@ -631,8 +614,10 @@ function voiceAnswerButton(question, onMatched) {
     btn.textContent = t('reading');
     try {
       const audio = await rec.stop();
+      if (audio.speechSeconds < 0.3) throw new Error(t('no_speech'));
       if (question.type === 'text') {
         const r = await transcribeAnswer({ audio, lang: st.lang, question: question.text });
+        if (r.heard_speech === false || !r.original?.trim()) throw new Error(t('no_speech'));
         onMatched({ text: st.lang === 'en' ? r.english : `${r.original}\n(${r.english})` });
       } else {
         const r = await matchSpokenAnswer({ audio, lang: st.lang, question });
@@ -652,7 +637,7 @@ function voiceAnswerButton(question, onMatched) {
 }
 
 /**
- * Shared renderer for deterministic and Gemini follow-up questions.
+ * Shared renderer for deterministic and AI follow-up questions.
  * q: { id, type, text (English), options: [[value, englishLabel]], min, max, unit, optional, exclusive }
  */
 function renderQuestion({ q, text, label, chip, progressText, onAnswer, onBack }) {
@@ -743,7 +728,7 @@ function renderQuestion({ q, text, label, chip, progressText, onAnswer, onBack }
     h('div', { class: 'card q-card' },
       h('div', { class: 'q-text' }, h('span', {}, text), listenBtn(spoken)),
       body,
-      h('div', { class: 'voice-row' }, voice.btn, h('span', { class: 'small muted' }, q.type === 'text' ? '' : 'or tap an answer above')),
+      h('div', { class: 'voice-row' }, voice.btn, h('span', { class: 'small muted' }, q.type === 'text' ? '' : t('keys_hint'))),
       h('div', { class: 'q-nav' }, backBtn(onBack),
         h('div', { class: 'row' },
           q.optional && h('button', { class: 'btn btn-ghost', onclick: () => onAnswer(null) }, t('skip')),
@@ -772,7 +757,7 @@ function screenQuestion() {
     q,
     text: qt(`q.${q.id}`),
     label: (v) => qt(`q.${q.id}.${v}`),
-    chip: q.dasha ? `🌿 ${t('sec_ayurveda')} · ${q.dasha}` : t(`sec_${sectionOf(q)}`),
+    chip: q.dasha ? `🌿 ${t('sec_ayurveda')} · ${qt(`dasha.${q.dasha}`) ?? DASHA_LABEL[q.dasha]}` : t(`sec_${sectionOf(q)}`),
     progressText: `${t('q_progress')} ${done + 1} ${t('of')} ~${total}`,
     onAnswer: (v) => answer(q, v),
     onBack: () => {
@@ -784,7 +769,7 @@ function screenQuestion() {
   });
 }
 
-/** Gemini adaptive follow-ups: complaint-specific probes the fixed bank did not cover. */
+/** AI adaptive follow-ups: complaint-specific probes the fixed bank did not cover. */
 async function screenFollowUps() {
   if (st.followups === null) {
     loading(3, t('followup_loading'));
@@ -901,7 +886,7 @@ function screenDocs() {
 // ---- 6. Summarize -> patient confirms -> route to doctor ----------------------------------------
 async function finish() {
   loading(5, t('finishing'));
-  const ayush = st.system === 'allopathic' ? null : computeAyush(st.engine);
+  const ayush = computeAyush(st.engine); // Ayurvedic core for every visit; full Dashavidha when chosen
   // The visit keeps only structured extraction; photos go to the vault only with consent.
   const documents = st.documents.filter((d) => d.status === 'done').map((d) => ({ name: d.name, extracted: d.extracted }));
   await syncChain;
@@ -932,6 +917,25 @@ async function buildSummary() {
   }
 }
 
+/** Patient-facing Ayurveda snapshot: Prakriti (when assessed), Agni, Koshtha and Nidra in their own language. */
+function ayurSnapshot(ay, answers) {
+  if (!ay) return null;
+  const opt = (id) => answers?.[id] && qt(`q.${id}.${answers[id]}`);
+  const rows = [
+    ay.prakriti && [t('prakriti_title'), ay.prakriti.label, ay.prakriti.label.split('-').map((d) => t(`dosha_${d[0].toLowerCase()}`)).join(' ')],
+    opt('ay_agni') && [t('agni_title'), opt('ay_agni')],
+    opt('ay_bowel') && [t('koshtha_title'), opt('ay_bowel')],
+    opt('ay_nidra') && [t('nidra_title'), opt('ay_nidra')],
+  ].filter(Boolean);
+  if (!rows.length) return null;
+  const text = rows.map(([k, v, d]) => `${k}: ${v}. ${d ?? ''}`).join(' ');
+  return h('div', { class: 'card card-pad ayur-card' },
+    h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' },
+      h('b', {}, `🌿 ${t('ayur_snapshot')}`), listenBtn(text)),
+    h('dl', { class: 'ayur-list' }, rows.flatMap(([k, v, d]) => [h('dt', {}, k), h('dd', {}, h('b', {}, v), d && h('div', { class: 'small muted' }, d))])),
+    h('p', { class: 'small muted' }, t('ayur_note')));
+}
+
 /** Bilingual output: the patient hears/reads a recap in their language and confirms before it is sent. */
 function screenRecap() {
   const recap = st.summary?.patient_recap;
@@ -939,6 +943,7 @@ function screenRecap() {
   show(5, urgentBanner(), ...title(t('recap_title'), t('recap_sub')),
     h('div', { class: 'echo row', style: 'margin-top:18px;align-items:flex-start;flex-wrap:nowrap' },
       h('p', { class: 'quote', style: 'flex:1;white-space:pre-line' }, recap), listenBtn(recap)),
+    ayurSnapshot(st.draft?.ayush, st.engine?.answers),
     h('div', { class: 'q-nav' },
       h('button', { class: 'btn', onclick: screenCorrection }, `✏️ ${t('add_correction')}`),
       h('button', { class: 'btn btn-primary btn-lg', onclick: submit }, `✔ ${t('confirm_send')}`)));
@@ -985,9 +990,13 @@ async function submit() {
         if (error) console.warn('could not save to health vault', error);
       }
     }
-    const queue = must(await sb.from('intakes').select('id').eq('status', 'waiting').order('triage_rank').order('created_at'));
+    // Same rule as the doctor's queue: only today's waiting visits count (stale ones from earlier days do not).
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const queue = must(await sb.from('intakes').select('id').eq('status', 'waiting').gte('created_at', today.toISOString())
+      .order('triage_rank').order('created_at'));
     const hasPassword = await sb.rpc('patient_has_password', { p_patient: st.patient.id }).then((r) => r.data ?? true, () => true);
     const result = {
+      ayur: ayurSnapshot(ayush, st.engine?.answers),
       token: st.intake.token_no,
       ahead: Math.max(0, queue.findIndex((r) => r.id === st.intake.id)),
       message: summary?.patient_message,
@@ -1037,7 +1046,7 @@ function createLoginCard(onDone) {
   return card;
 }
 
-function screenDone({ token, ahead, message, hasPassword }) {
+function screenDone({ token, ahead, message, hasPassword, ayur }) {
   let timer;
   const resetIn = (ms) => { clearTimeout(timer); timer = setTimeout(screenLanguage, ms); };
   show(5,
@@ -1049,6 +1058,7 @@ function screenDone({ token, ahead, message, hasPassword }) {
       message && h('div', { class: 'echo row', style: 'flex-wrap:nowrap' }, h('p', { style: 'flex:1' }, message), listenBtn(message)),
       h('p', { class: 'muted' }, t('done_note'))),
     urgentBanner(),
+    ayur,
     !hasPassword && createLoginCard(() => resetIn(90_000)),
     h('div', { class: 'row', style: 'justify-content:center;margin-top:18px' },
       h('a', { class: 'btn', href: '/records.html' }, `📁 ${t('open_records')}`),
@@ -1058,6 +1068,72 @@ function screenDone({ token, ahead, message, hasPassword }) {
   cleanup = () => clearTimeout(timer);
   guide(`${t('done_title')} ${t('your_token')} ${tokenLabel(token)}. ${message ?? ''} ${t('done_note')}`);
 }
+
+// ---- accessibility: help button, number keys, idle privacy reset ---------------------------------
+function overlay(icon, heading, body, actions) {
+  const box = h('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': heading },
+    h('div', { class: 'card card-pad overlay-box center stack' },
+      h('div', { style: 'font-size:52px' }, icon), h('h2', { class: 'screen-title', tabindex: -1 }, heading),
+      h('p', { style: 'font-size:18px' }, body), h('div', { class: 'row', style: 'justify-content:center' }, actions)));
+  document.body.append(box);
+  box.querySelector('h2').focus();
+  return box;
+}
+
+$('#help-btn').onclick = () => {
+  const box = overlay('🙋', t('help_title'), t('help_body'),
+    h('button', { class: 'btn btn-primary btn-lg', onclick: () => { stopSpeaking(); box.remove(); } }, t('close')));
+  speak(`${t('help_title')}. ${t('help_body')}`, bcp());
+  // Alert the OPD console live (realtime broadcast; nothing is stored).
+  db().then((sb) => {
+    const ch = sb.channel('nidan-help');
+    ch.subscribe((status) => {
+      if (status !== 'SUBSCRIBED') return;
+      ch.send({ type: 'broadcast', event: 'help', payload: {
+        at: new Date().toISOString(), name: st.patient?.full_name ?? null,
+        token: st.intake?.token_no ?? null, screen: document.querySelector('.screen-title')?.textContent ?? '',
+      } }).finally(() => setTimeout(() => sb.removeChannel(ch), 2000));
+    });
+  }).catch(() => {});
+  // Chime so nearby staff notice the kiosk.
+  try {
+    const ctx = new AudioContext();
+    [0, 0.3].forEach((d) => { const o = ctx.createOscillator(); o.frequency.value = 660; o.connect(ctx.destination); o.start(ctx.currentTime + d); o.stop(ctx.currentTime + d + 0.18); });
+  } catch { /* audio blocked */ }
+};
+
+// Number keys pick the n-th option; Enter presses the screen's main button. Helps keypad and keyboard users.
+addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.altKey || e.metaKey || document.querySelector('.overlay')) return;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+  if (typing) return;
+  if (/^[0-9]$/.test(e.key)) {
+    const scale = $$('#app .scale button');
+    const opts = $$('#app .option-list .choice, #app .choice-grid .choice, #app .auth-grid .auth-card');
+    const target = scale.length ? scale[Number(e.key)] : opts[Number(e.key) - 1];
+    if (target) { e.preventDefault(); target.click(); }
+  } else if (e.key === 'Enter' && document.activeElement?.tagName !== 'BUTTON') {
+    const main = $$('#app .q-nav .btn-primary').at(-1);
+    if (main) { e.preventDefault(); main.click(); }
+  }
+});
+
+// Idle privacy reset: after 3 minutes without a touch mid-check-in, ask; restart 30 s later if nobody answers.
+let lastActive = Date.now();
+['pointerdown', 'keydown', 'input'].forEach((ev) => addEventListener(ev, () => { lastActive = Date.now(); }, { passive: true }));
+setInterval(() => {
+  const midFlow = st.patient && !document.querySelector('.overlay') && !$('#app .token');
+  if (!midFlow || Date.now() - lastActive < 180_000) return;
+  let left = 30;
+  const count = h('b', {}, left);
+  const box = overlay('⏳', t('idle_title'), [t('idle_body'), ' ', count],
+    h('button', { class: 'btn btn-primary btn-lg', onclick: () => { clearInterval(timer); lastActive = Date.now(); box.remove(); } }, t('still_here')));
+  guide(`${t('idle_title')} ${t('idle_body')}`);
+  const timer = setInterval(() => {
+    count.textContent = --left;
+    if (left <= 0) { clearInterval(timer); box.remove(); screenLanguage(); }
+  }, 1000);
+}, 10_000);
 
 // ---- boot -------------------------------------------------------------------------------------
 $('#lang-btn').onclick = () => confirm('Start over in a different language?') && screenLanguage();
